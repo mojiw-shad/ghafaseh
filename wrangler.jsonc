@@ -1,0 +1,39 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ghafaseh",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2026-11-29",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "vars": {
+    "MAX_USER_R2_BYTES": "2147483648",
+    "MAX_FILE_BYTES": "209715200"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ghafaseh-db",
+      "database_id": "3eae9788-7d0d-4bf1-902e-1b2b95f88baa",
+      "migrations_dir": "worker/migrations"
+    }
+  ],
+  // Enable R2 in Cloudflare Dashboard and uncomment below to enable cloud PDF backups:
+  // "r2_buckets": [
+  //   {
+  //     "binding": "BOOKS_BUCKET",
+  //     "bucket_name": "ghafaseh-books"
+  //   }
+  // ],
+  "triggers": {
+    "crons": ["0 * * * *"]
+  }
+}

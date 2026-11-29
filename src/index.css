@@ -1,0 +1,233 @@
+@import '@fontsource/vazirmatn/400.css';
+@import '@fontsource/vazirmatn/500.css';
+@import '@fontsource/vazirmatn/700.css';
+@import '@fontsource/lora/400.css';
+@import '@fontsource/lora/600.css';
+@import '@fontsource/lora/700.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme='light'] {
+  --paper: #fbf4e6;
+  --paper-2: #f4e8d2;
+  --card: #fffbf3;
+  --ink: #3b2a20;
+  --ink-2: #6b5444;
+  --ink-3: #9a8670;
+  --line: #e6d8bf;
+  --primary: #c0502f;
+  --primary-text: #a84327;
+  --accent: #e0a33a;
+  --sage: #6e8b6f;
+  --sky: #5b7c99;
+  --danger: #c23b3b;
+  --translate-underline: rgba(229, 72, 77, 0.38);
+  --wood-1: #8b5a3c;
+  --wood-2: #6f4529;
+  --wood-3: #a9714b;
+  --wood-bg: #4a3022;
+  --hl-yellow: rgba(255, 224, 138, 0.4);
+  --hl-peach: rgba(255, 194, 162, 0.4);
+  --hl-green: rgba(191, 224, 184, 0.4);
+  --hl-blue: rgba(185, 208, 230, 0.4);
+  --ruby-bg: rgba(255, 253, 247, 0.9);
+  --ruby-ink: #a84327;
+  --sheet-backdrop: rgba(59, 42, 32, 0.45);
+}
+
+[data-theme='dark'] {
+  --paper: #1e1611;
+  --paper-2: #2a1f18;
+  --card: #33261d;
+  --ink: #f1e6d0;
+  --ink-2: #cdbba0;
+  --ink-3: #9c8b74;
+  --line: #4a392d;
+  --primary: #e27a57;
+  --primary-text: #f0a184;
+  --accent: #e9b755;
+  --sage: #8fb090;
+  --sky: #86a6c2;
+  --danger: #e56b6b;
+  --translate-underline: rgba(255, 120, 120, 0.55);
+  --wood-1: #8b5a3c;
+  --wood-2: #6f4529;
+  --wood-3: #a9714b;
+  --wood-bg: #4a3022;
+  --hl-yellow: rgba(255, 224, 138, 0.28);
+  --hl-peach: rgba(255, 194, 162, 0.28);
+  --hl-green: rgba(191, 224, 184, 0.28);
+  --hl-blue: rgba(185, 208, 230, 0.28);
+  --ruby-bg: rgba(42, 31, 24, 0.92);
+  --ruby-ink: #f0a184;
+  --sheet-backdrop: rgba(20, 14, 10, 0.65);
+}
+
+html {
+  font-family: 'Vazirmatn', system-ui, -apple-system, sans-serif;
+  background-color: var(--paper);
+  color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+}
+
+select {
+  line-height: 1.25;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--paper);
+  color: var(--ink);
+  line-height: 1.65;
+  overflow-x: hidden;
+  /* Subtle 3% warm paper grain */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+}
+
+.ltr-isolate {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.rtl-isolate {
+  direction: rtl;
+  unicode-bidi: isolate;
+}
+
+/* Wooden shelf plank gradient (Section 11.6) */
+.wood-plank {
+  background: linear-gradient(180deg, var(--wood-3) 0%, var(--wood-1) 45%, var(--wood-2) 100%);
+  border-top: 1px solid rgba(255, 244, 226, 0.35);
+  box-shadow: 0 6px 14px rgba(30, 18, 12, 0.42);
+}
+
+/* Book spine vertical text (90deg clockwise) */
+.spine-title {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+/* Reader PDF text layer styling (Section 6.2 & 7.1) */
+.ghafaseh-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: none;
+  direction: ltr;
+}
+
+.ghafaseh-text-layer span {
+  position: absolute;
+  white-space: pre;
+  color: transparent;
+  cursor: text;
+  transform-origin: 0% 0%;
+  -webkit-touch-callout: none;
+}
+
+.ghafaseh-text-layer ::selection {
+  background: rgba(224, 163, 58, 0.35);
+}
+
+/* Reader theme modes (Section 6.5) */
+.reader-canvas-paper {
+  filter: none;
+}
+
+.reader-canvas-sepia {
+  mix-blend-mode: multiply;
+}
+
+.reader-canvas-dark {
+  filter: invert(1) hue-rotate(180deg) brightness(0.88);
+}
+
+/* Animations */
+@keyframes rubyRise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 4px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes drawUnderline {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes wordPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(224, 163, 58, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(224, 163, 58, 0.25);
+  }
+}
+
+.animate-ruby {
+  animation: rubyRise 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-underline {
+  transform-origin: left center;
+  animation: drawUnderline 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-word-pulse {
+  animation: wordPulse 900ms ease-in-out 3;
+}
+
+/* Page flip 3D transitions (Section 11.5) */
+.page-flip-stage {
+  perspective: 2200px;
+}
+
+.page-turn-shadow {
+  box-shadow: 0 12px 32px rgba(59, 42, 32, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 150ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 150ms !important;
+  }
+}
+
+/* Safe area helpers */
+.pb-safe {
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+.pt-safe {
+  padding-top: max(8px, env(safe-area-inset-top));
+}
+
+/* Custom warm scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 999px;
+}

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#FBF4E6"/>
+  <!-- Wooden Shelf Backdrop -->
+  <rect x="76" y="108" width="360" height="276" rx="22" fill="#4A3022"/>
+  <!-- Book Spines -->
+  <rect x="104" y="152" width="48" height="206" rx="7" fill="#C0502F"/>
+  <rect x="114" y="176" width="28" height="6" rx="3" fill="#FBF4E6" opacity="0.65"/>
+  <rect x="158" y="132" width="54" height="226" rx="7" fill="#6E8B6F"/>
+  <rect x="169" y="158" width="32" height="6" rx="3" fill="#FBF4E6" opacity="0.65"/>
+  <rect x="218" y="164" width="46" height="194" rx="7" fill="#E0A33A"/>
+  <rect x="228" y="186" width="26" height="6" rx="3" fill="#3B2A20" opacity="0.5"/>
+  <rect x="270" y="142" width="52" height="216" rx="7" fill="#5B7C99"/>
+  <rect x="280" y="168" width="32" height="6" rx="3" fill="#FBF4E6" opacity="0.65"/>
+  <g transform="translate(334 156) rotate(-7 24 100)">
+    <rect x="0" y="0" width="48" height="202" rx="7" fill="#A9714B"/>
+    <rect x="10" y="24" width="28" height="6" rx="3" fill="#FBF4E6" opacity="0.65"/>
+  </g>
+  <!-- Shelf Plank -->
+  <rect x="64" y="356" width="384" height="32" rx="10" fill="#8B5A3C"/>
+  <rect x="68" y="356" width="376" height="6" rx="3" fill="#A9714B"/>
+  <rect x="64" y="382" width="384" height="8" rx="4" fill="#6F4529"/>
+</svg>
