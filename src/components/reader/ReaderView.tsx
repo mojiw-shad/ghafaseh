@@ -192,13 +192,16 @@ export const ReaderView: React.FC = () => {
   const lastTurnTimeRef = useRef<number>(Date.now());
   const lastActivityRef = useRef<number>(Date.now());
   const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
-  const [viewportWidth, setViewportWidth] = useState(
-    typeof window !== 'undefined' ? window.innerWidth : 1024
-  );
+  const [viewportSize, setViewportSize] = useState({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    h: typeof window !== 'undefined' ? window.innerHeight : 768,
+  });
+  const viewportWidth = viewportSize.w;
 
   // Resize tracking
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
+    const onResize = () =>
+      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -208,12 +211,13 @@ export const ReaderView: React.FC = () => {
     (settings.readerLayout === 'auto' && viewportWidth >= 900);
 
   const pageCssWidth = useMemo(() => {
-    const avail = Math.min(1140, viewportWidth - 28);
+    const availW = Math.min(1140, viewportSize.w - 28);
+    const maxHeightFitW = Math.floor((viewportSize.h - 32) / 1.32);
     if (isSpread && currentPage > 1) {
-      return Math.max(240, Math.floor((avail - 16) / 2));
+      return Math.max(240, Math.min(maxHeightFitW, Math.floor((availW - 16) / 2)));
     }
-    return Math.max(280, Math.min(680, avail));
-  }, [viewportWidth, isSpread, currentPage]);
+    return Math.max(260, Math.min(680, availW, maxHeightFitW));
+  }, [viewportSize.w, viewportSize.h, isSpread, currentPage]);
 
   // Open PDF document
   useEffect(() => {
@@ -1062,7 +1066,7 @@ export const ReaderView: React.FC = () => {
 
       {/* Main Page Stage */}
       <main
-        className="flex-1 overflow-auto flex items-center justify-center p-2 sm:p-4 page-flip-stage relative"
+        className="flex-1 overflow-auto flex justify-center p-2 sm:p-4 page-flip-stage relative"
         onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           const relX = (e.clientX - rect.left) / rect.width;
@@ -1241,7 +1245,7 @@ export const ReaderView: React.FC = () => {
           </div>
         ) : (
           <div
-            className={`relative flex items-start justify-center gap-3 ${
+            className={`relative my-auto flex items-start justify-center gap-3 ${
               !isDraggingPage
                 ? 'transition-transform duration-200 ease-out ' +
                   (flipDirection === 'next'
