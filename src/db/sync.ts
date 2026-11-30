@@ -1,4 +1,4 @@
-import { db, getDeviceId, getSyncValue, setSyncValue, uuidv7 } from './dexie';
+import { db, enqueueOutbox, getDeviceId, getSyncValue, setSyncValue, uuidv7 } from './dexie';
 import type {
   Annotation,
   Book,
@@ -260,6 +260,8 @@ export async function runSync(wifiOnly = false): Promise<SyncResult> {
     }
 
     await setSyncValue('last_synced_at', String(Date.now()));
+    // Upload any locally stored PDFs that haven't synced to cloud yet
+    syncPendingLocalPdfs(accountId).catch(() => {});
     return { status: 'synced', pushed, pulled };
   } catch (err) {
     return {
@@ -268,6 +270,25 @@ export async function runSync(wifiOnly = false): Promise<SyncResult> {
       pulled,
       error: err instanceof Error ? err.message : 'Sync failed',
     };
+  }
+}
+
+export async function syncPendingLocalPdfs(userId: string): Promise<void> {
+  if (!userId || userId === 'local' || !navigator.onLine) return;
+  const books = await db.books
+    .where('user_id')
+    .equals(userId)
+    .filter((b) => !b.deleted_at && !b.r2_key)
+    .toArray();
+
+  for (const book of books) {
+    const fileRec = await db.files.get(book.id);
+    if (!fileRec || fileRec.blob.size > 25 * 1024 * 1024) continue;
+    try {
+      await uploadBookPdfToR2(book, fileRec.blob);
+    } catch {
+      // retry on next sync cycle
+    }
   }
 }
 
@@ -294,7 +315,7 @@ export async function uploadBookPdfToR2(
     }),
   });
 
-  const partSize = initRes.partSize || 8 * 1024 * 1024;
+  const partSize = initRes.partSize || 512 * 1024;
   const totalParts = Math.max(1, Math.ceil(blob.size / partSize));
   const parts: Array<{ partNumber: number; etag: string }> = [];
 
@@ -303,7 +324,9 @@ export async function uploadBookPdfToR2(
     const end = Math.min(blob.size, start + partSize);
     const chunk = blob.slice(start, end);
     const putRes = await fetch(
-      `${initRes.uploadUrl}?uploadId=${encodeURIComponent(initRes.uploadId)}&partNumber=${i + 1}`,
+      `${initRes.uploadUrl}?uploadId=${encodeURIComponent(initRes.uploadId)}&partNumber=${
+        i + 1
+      }&totalParts=${totalParts}`,
       {
         method: 'PUT',
         credentials: 'include',
@@ -327,7 +350,13 @@ export async function uploadBookPdfToR2(
     }),
   });
 
-  await db.books.update(book.id, { r2_key: doneRes.r2_key, updated_at: Date.now() });
+  const updatedBook: Book = {
+    ...book,
+    r2_key: doneRes.r2_key,
+    updated_at: Date.now(),
+  };
+  await db.books.put(updatedBook);
+  await enqueueOutbox('books', book.id, 'upsert', updatedBook);
   return doneRes.r2_key;
 }
 

@@ -5,6 +5,7 @@ import type { Annotation, LabelMode, LabelSize, NormalizedRect, ReaderTheme } fr
 interface AnnotationOverlayProps {
   annotations: Annotation[];
   repeatedRects?: Array<{ rect: NormalizedRect; word: string }>;
+  activeSelectionRects?: NormalizedRect[];
   pageWidth: number;
   pageHeight: number;
   labelMode: LabelMode;
@@ -35,6 +36,7 @@ function parseRects(rectsJson: string | null): NormalizedRect[] {
 export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
   annotations,
   repeatedRects = [],
+  activeSelectionRects = [],
   pageWidth,
   pageHeight,
   labelMode,
@@ -120,6 +122,21 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
       className="absolute inset-0 pointer-events-none select-none z-20"
       style={{ width: pageWidth, height: pageHeight }}
     >
+      {/* Active Custom Word Selection Highlight */}
+      {activeSelectionRects.map((r, i) => (
+        <div
+          key={`sel-${i}`}
+          className="absolute rounded-[3px] border border-accent/80"
+          style={{
+            left: r.x * pageWidth - 2,
+            top: r.y * pageHeight - 1,
+            width: r.w * pageWidth + 4,
+            height: r.h * pageHeight + 2,
+            backgroundColor: 'rgba(224, 163, 58, 0.36)',
+          }}
+        />
+      ))}
+
       {/* Highlights */}
       {highlights.map((ann) =>
         parseRects(ann.rects_json).map((r, i) => (

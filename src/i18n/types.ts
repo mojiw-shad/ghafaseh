@@ -138,6 +138,15 @@ export interface Translations {
     bookFinishedTitle: string;
     bookFinishedBody: string;
     markFinishedBtn: string;
+    downloadingFromCloud: string;
+    missingLocalFile: string;
+    attachPdfOnDevice: string;
+    prevPage: string;
+    nextPage: string;
+    pageTurnMode: string;
+    turnSwipe: string;
+    turnButtons: string;
+    turnTap: string;
   };
   translate: {
     translate: string;

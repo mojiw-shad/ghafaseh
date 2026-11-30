@@ -87,6 +87,7 @@ app.delete('/api/account', async (c) => {
     c.env.DB.prepare('DELETE FROM daily_stats WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM page_reads WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM goals WHERE user_id = ?').bind(userId),
+    c.env.DB.prepare('DELETE FROM book_file_chunks WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM books WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM shelves WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM applied_ops WHERE user_id = ?').bind(userId),

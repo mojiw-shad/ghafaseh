@@ -5,6 +5,7 @@ export type AppTheme = 'light' | 'dark' | 'system';
 export type ReaderTheme = 'paper' | 'sepia' | 'dark';
 export type LabelMode = 'always' | 'tap' | 'underline';
 export type LabelSize = 'sm' | 'md' | 'lg';
+export type PageTurnMode = 'swipe' | 'buttons' | 'tap';
 export type TtsAccent = 'en-US' | 'en-GB';
 export type HighlightColor = 'yellow' | 'peach' | 'green' | 'blue';
 export type BookStatus = 'new' | 'reading' | 'finished';
@@ -26,6 +27,7 @@ export interface UserSettings {
   readerBrightness: number; // 65..115
   readerLayout: 'auto' | 'single' | 'spread';
   readingDirDefault: 'ltr' | 'rtl';
+  pageTurnMode: PageTurnMode;
   pageTurnSound: boolean;
   labelMode: LabelMode;
   labelSize: LabelSize;
@@ -63,6 +65,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   readerBrightness: 100,
   readerLayout: 'auto',
   readingDirDefault: 'ltr',
+  pageTurnMode: 'swipe',
   pageTurnSound: true,
   labelMode: 'always',
   labelSize: 'md',

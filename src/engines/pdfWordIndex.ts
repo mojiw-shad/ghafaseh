@@ -158,14 +158,16 @@ export function buildPageWordIndex(
 }
 
 /**
- * Finds the word at a normalized (nx, ny) point with slight padding for touch accuracy.
+ * Finds the word at a normalized (nx, ny) point:
+ * 1) Exact padded bounding box match first
+ * 2) Nearest word on the same horizontal line within touch tolerance (handles right/left-edge words accurately)
  */
 export function hitTestWord(
   index: PageWordIndex,
   nx: number,
   ny: number
 ): IndexedWord | null {
-  const padX = 0.008;
+  const padX = 0.006;
   const padY = 0.008;
   for (const w of index.words) {
     for (const r of w.rects) {
@@ -179,7 +181,68 @@ export function hitTestWord(
       }
     }
   }
-  return null;
+
+  // Fallback: closest word on same line within tolerance
+  let bestWord: IndexedWord | null = null;
+  let bestDist = Infinity;
+  for (const w of index.words) {
+    for (const r of w.rects) {
+      const cy = r.y + r.h / 2;
+      const dy = Math.abs(ny - cy);
+      if (dy > Math.max(0.022, r.h * 0.9)) continue;
+      const dx = nx < r.x ? r.x - nx : nx > r.x + r.w ? nx - (r.x + r.w) : 0;
+      if (dx > 0.03) continue;
+      const score = dx + dy * 1.5;
+      if (score < bestDist) {
+        bestDist = score;
+        bestWord = w;
+      }
+    }
+  }
+  return bestWord;
+}
+
+/**
+ * Builds a multi-word selection payload from word index slice [startIdx..endIdx].
+ */
+export function buildSelectionRangeFromIndices(
+  index: PageWordIndex,
+  startIdx: number,
+  endIdx: number
+): {
+  startIdx: number;
+  endIdx: number;
+  text: string;
+  rects: NormalizedRect[];
+  sentence: string;
+  anchor: TextAnchor;
+} | null {
+  if (!index.words.length) return null;
+  const s = Math.max(0, Math.min(startIdx, endIdx));
+  const e = Math.min(index.words.length - 1, Math.max(startIdx, endIdx));
+  const slice = index.words.slice(s, e + 1);
+  if (slice.length === 0) return null;
+
+  const text = slice.map((w) => w.text).join(' ');
+  const rects: NormalizedRect[] = [];
+  for (const w of slice) {
+    for (const r of w.rects) {
+      const last = rects[rects.length - 1];
+      if (last && Math.abs(last.y - r.y) < 0.01) {
+        const right = Math.max(last.x + last.w, r.x + r.w);
+        const left = Math.min(last.x, r.x);
+        last.x = left;
+        last.w = right - left;
+        last.h = Math.max(last.h, r.h);
+      } else {
+        rects.push({ ...r });
+      }
+    }
+  }
+  const first = slice[0];
+  const sentence = extractSurroundingSentence(index.fullText, text, first.charStart);
+  const anchor = buildTextAnchor(index.fullText, first);
+  return { startIdx: s, endIdx: e, text, rects, sentence, anchor };
 }
 
 /**

@@ -18,6 +18,8 @@ describe('lemmatizer & POS tagger (Section 7.3-7.5)', () => {
     expect(lemmatizeCandidates('running')).toContain('run');
     expect(lemmatizeCandidates('stories')).toContain('story');
     expect(lemmatizeCandidates('shelves')).toContain('shelf');
+    expect(lemmatizeCandidates('confidentiality')).toContain('confidential');
+    expect(lemmatizeCandidates('darkness')).toContain('dark');
   });
 
   it('disambiguates POS based on sentence context without AI', () => {

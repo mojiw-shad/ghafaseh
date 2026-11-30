@@ -15,6 +15,7 @@ import {
   Settings2,
   StickyNote,
   Target,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
@@ -25,7 +26,8 @@ import {
   triggerDownload,
 } from '../../db/backup';
 import { db, enqueueOutbox, uuidv7 } from '../../db/dexie';
-import { downloadBookPdfFromR2 } from '../../db/sync';
+import { downloadBookPdfFromR2, uploadBookPdfToR2 } from '../../db/sync';
+import { extractWarmColorFromPixels } from '../../engines/coverColor';
 import {
   lookupText,
   translateSentenceFree,
@@ -38,7 +40,10 @@ import {
   isBookCompleted,
 } from '../../engines/goalEngine';
 import { evaluateMedals } from '../../engines/medalEngine';
-import type { PageWordIndex } from '../../engines/pdfWordIndex';
+import {
+  buildSelectionRangeFromIndices,
+  type PageWordIndex,
+} from '../../engines/pdfWordIndex';
 import { playPageTurnSound, triggerHaptic } from '../../engines/soundEngine';
 import {
   indexBookTextInBackground,
@@ -135,12 +140,17 @@ export const ReaderView: React.FC = () => {
 
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [downloadingCloud, setDownloadingCloud] = useState(false);
+  const [missingFilePrompt, setMissingFilePrompt] = useState(false);
   const [pwPrompt, setPwPrompt] = useState(false);
   const [pwInput, setPwInput] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [jumpReturnPage, setJumpReturnPage] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
   const [flipDirection, setFlipDirection] = useState<'next' | 'prev' | null>(null);
+  const [dragDx, setDragDx] = useState(0);
+  const [isDraggingPage, setIsDraggingPage] = useState(false);
+  const attachInputRef = useRef<HTMLInputElement>(null);
 
   // Toolbars & panels
   const [showToolbar, setShowToolbar] = useState(true);
@@ -211,17 +221,26 @@ export const ReaderView: React.FC = () => {
     let cancelled = false;
     let loadedDoc: PDFDocumentProxy | null = null;
     setLoadError(null);
+    setMissingFilePrompt(false);
+    setDownloadingCloud(false);
     setCurrentPage(readerTargetPage || book.last_page || 1);
 
     const load = async (password?: string) => {
       try {
         let fileRec = await db.files.get(book.id);
-        if (!fileRec && book.r2_key && navigator.onLine) {
-          const blob = await downloadBookPdfFromR2(book.id);
-          fileRec = { bookId: book.id, blob, updatedAt: Date.now() };
+        if (!fileRec && userId !== 'local' && navigator.onLine) {
+          setDownloadingCloud(true);
+          try {
+            const blob = await downloadBookPdfFromR2(book.id);
+            fileRec = { bookId: book.id, blob, updatedAt: Date.now() };
+          } catch {
+            fileRec = undefined;
+          } finally {
+            if (!cancelled) setDownloadingCloud(false);
+          }
         }
         if (!fileRec) {
-          if (!cancelled) setLoadError(t.shelf.corruptPdf);
+          if (!cancelled) setMissingFilePrompt(true);
           return;
         }
         const doc = await openPdfDocument(fileRec.blob, password);
@@ -232,6 +251,42 @@ export const ReaderView: React.FC = () => {
         loadedDoc = doc;
         setPdf(doc);
         setPwPrompt(false);
+
+        // Ensure cover thumbnail exists on secondary devices
+        const existingCover = await db.covers.get(book.id);
+        if (!existingCover) {
+          try {
+            const p1 = await doc.getPage(1);
+            const vpBase = p1.getViewport({ scale: 1 });
+            const sc = Math.min(1.5, 600 / Math.max(vpBase.width, vpBase.height));
+            const vp = p1.getViewport({ scale: sc });
+            const c = document.createElement('canvas');
+            c.width = Math.max(1, Math.floor(vp.width));
+            c.height = Math.max(1, Math.floor(vp.height));
+            const cCtx = c.getContext('2d');
+            if (cCtx) {
+              await p1.render({ canvasContext: cCtx, viewport: vp }).promise;
+              const dataUrl = c.toDataURL('image/webp', 0.82);
+              const sCan = document.createElement('canvas');
+              sCan.width = 32;
+              sCan.height = 32;
+              const sCtx = sCan.getContext('2d');
+              let domColor = book.spine_color || '#8B4333';
+              if (sCtx) {
+                sCtx.drawImage(c, 0, 0, 32, 32);
+                domColor = extractWarmColorFromPixels(
+                  sCtx.getImageData(0, 0, 32, 32).data,
+                  book.id
+                );
+              }
+              await db.covers.put({ bookId: book.id, dataUrl, dominantColor: domColor });
+              c.width = 0;
+              sCan.width = 0;
+            }
+          } catch {
+            // ignore cover fallback error
+          }
+        }
 
         // Load TOC
         try {
@@ -493,7 +548,7 @@ export const ReaderView: React.FC = () => {
       }
 
       setFlipDirection(clamped > currentPage ? 'next' : 'prev');
-      setTimeout(() => setFlipDirection(null), 320);
+      setTimeout(() => setFlipDirection(null), 380);
 
       lastTurnTimeRef.current = Date.now();
       markActivity();
@@ -1015,15 +1070,19 @@ export const ReaderView: React.FC = () => {
           const sel = window.getSelection();
           if (sel && !sel.isCollapsed) return;
 
-          const dir = book.reading_dir;
-          if (relX < 0.25) {
-            stepPage(dir === 'ltr' ? -1 : 1);
-          } else if (relX > 0.75) {
-            stepPage(dir === 'ltr' ? 1 : -1);
-          } else {
-            setShowToolbar((v) => !v);
-            setSelection(null);
+          if (settings.pageTurnMode === 'tap') {
+            const dir = book.reading_dir;
+            if (relX < 0.25) {
+              stepPage(dir === 'ltr' ? -1 : 1);
+              return;
+            }
+            if (relX > 0.75) {
+              stepPage(dir === 'ltr' ? 1 : -1);
+              return;
+            }
           }
+          setShowToolbar((v) => !v);
+          setSelection(null);
         }}
         onTouchStart={(e) => {
           if (e.touches.length === 1 && zoom === 1) {
@@ -1034,17 +1093,42 @@ export const ReaderView: React.FC = () => {
             };
           }
         }}
+        onTouchMove={(e) => {
+          if (!swipeStartRef.current || zoom > 1 || e.touches.length !== 1) return;
+          const dx = e.touches[0].clientX - swipeStartRef.current.x;
+          const dy = e.touches[0].clientY - swipeStartRef.current.y;
+          if (!isDraggingPage && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+            setIsDraggingPage(true);
+            setSelection(null);
+          }
+          if (isDraggingPage || (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.4)) {
+            const clamped = Math.max(-pageCssWidth, Math.min(pageCssWidth, dx));
+            setDragDx(clamped);
+          }
+        }}
         onTouchEnd={(e) => {
-          if (!swipeStartRef.current || zoom > 1 || e.changedTouches.length !== 1) return;
+          if (!swipeStartRef.current || zoom > 1 || e.changedTouches.length !== 1) {
+            setDragDx(0);
+            setIsDraggingPage(false);
+            return;
+          }
           const dx = e.changedTouches[0].clientX - swipeStartRef.current.x;
           const dy = e.changedTouches[0].clientY - swipeStartRef.current.y;
           const dt = Date.now() - swipeStartRef.current.time;
           swipeStartRef.current = null;
-          if (Math.abs(dx) > Math.abs(dy) * 1.5 && Math.abs(dx) > viewportWidth * 0.22 && dt < 600) {
+
+          const thresholdPx = Math.max(56, pageCssWidth * 0.24);
+          const isFastFlick = Math.abs(dx) > 48 && dt < 320;
+          if (
+            Math.abs(dx) > Math.abs(dy) * 1.35 &&
+            (Math.abs(dx) >= thresholdPx || isFastFlick)
+          ) {
             const dir = book.reading_dir;
             if (dx < 0) stepPage(dir === 'ltr' ? 1 : -1);
             else stepPage(dir === 'ltr' ? -1 : 1);
           }
+          setDragDx(0);
+          setIsDraggingPage(false);
         }}
       >
         {pwPrompt ? (
@@ -1078,6 +1162,59 @@ export const ReaderView: React.FC = () => {
               {t.shelf.openBook}
             </button>
           </div>
+        ) : missingFilePrompt ? (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-card border border-line rounded-card p-6 max-w-sm w-full text-center space-y-4 shadow-float"
+          >
+            <p className="text-xs leading-relaxed text-ink-2">{t.reader.missingLocalFile}</p>
+            <input
+              ref={attachInputRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              className="hidden"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                if (!f) return;
+                const hdr = new TextDecoder().decode(await f.slice(0, 8).arrayBuffer());
+                if (!hdr.startsWith('%PDF-')) {
+                  showToast({ message: t.shelf.invalidPdf });
+                  return;
+                }
+                const blob = new Blob([await f.arrayBuffer()], { type: 'application/pdf' });
+                await db.files.put({ bookId: book.id, blob, updatedAt: Date.now() });
+                await db.books.update(book.id, { local_only: 0, updated_at: Date.now() });
+                if (userId !== 'local' && navigator.onLine) {
+                  uploadBookPdfToR2(book, blob).catch(() => {});
+                }
+                try {
+                  const doc = await openPdfDocument(blob);
+                  setPdf(doc);
+                  setMissingFilePrompt(false);
+                } catch {
+                  setLoadError(t.shelf.corruptPdf);
+                }
+              }}
+            />
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => attachInputRef.current?.click()}
+                className="w-full h-11 rounded-full bg-primary text-white text-xs font-semibold inline-flex items-center justify-center gap-2"
+              >
+                <Upload className="w-4 h-4" />
+                <span>{t.reader.attachPdfOnDevice}</span>
+              </button>
+              <button
+                type="button"
+                onClick={closeReader}
+                className="w-full h-10 rounded-full border border-line text-xs text-ink-2"
+              >
+                {t.reader.backToShelf}
+              </button>
+            </div>
+          </div>
         ) : loadError ? (
           <div className="bg-card border border-line rounded-card p-6 max-w-sm text-center space-y-3 shadow-float">
             <p className="text-sm text-danger">{loadError}</p>
@@ -1098,17 +1235,33 @@ export const ReaderView: React.FC = () => {
                 className="w-56 h-80 object-cover rounded-card shadow-float"
               />
             )}
-            <p className="text-xs text-ink-2">{t.shelf.preparingBook}</p>
+            <p className="text-xs text-ink-2">
+              {downloadingCloud ? t.reader.downloadingFromCloud : t.shelf.preparingBook}
+            </p>
           </div>
         ) : (
           <div
-            className={`flex items-start justify-center gap-3 transition-all duration-300 ease-out ${
-              flipDirection === 'next'
-                ? 'opacity-90 scale-[0.99]'
-                : flipDirection === 'prev'
-                  ? 'opacity-90 scale-[0.99]'
-                  : 'opacity-100 scale-100'
+            className={`relative flex items-start justify-center gap-3 ${
+              !isDraggingPage
+                ? 'transition-transform duration-200 ease-out ' +
+                  (flipDirection === 'next'
+                    ? 'animate-page-flip-next'
+                    : flipDirection === 'prev'
+                      ? 'animate-page-flip-prev'
+                      : '')
+                : ''
             }`}
+            style={
+              isDraggingPage && dragDx !== 0
+                ? {
+                    transformOrigin: dragDx < 0 ? 'left center' : 'right center',
+                    transform: `translate3d(${dragDx * 0.14}px, 0, 0) rotateY(${Math.max(
+                      -32,
+                      Math.min(32, (dragDx / Math.max(200, pageCssWidth)) * 28)
+                    )}deg)`,
+                  }
+                : undefined
+            }
           >
             {visiblePages.map((pNum) => (
               <div key={pNum} className="relative">
@@ -1120,6 +1273,9 @@ export const ReaderView: React.FC = () => {
                   readerTheme={settings.readerTheme}
                   brightness={settings.readerBrightness}
                   annotations={annotations.filter((a) => a.page === pNum)}
+                  activeSelectionRects={
+                    selection && selection.page === pNum ? selection.rects : []
+                  }
                   repeatedWordsSet={repeatedWordsSet}
                   markRepeatedWords={settings.markRepeatedWords}
                   labelMode={settings.labelMode}
@@ -1140,6 +1296,18 @@ export const ReaderView: React.FC = () => {
                   }}
                   onInteraction={markActivity}
                 />
+                {/* Dynamic Spine Fold Shadow when dragging or flipping */}
+                {(isDraggingPage || flipDirection) && (
+                  <div
+                    className="absolute inset-0 pointer-events-none z-30 rounded-[4px]"
+                    style={{
+                      background:
+                        dragDx < 0 || flipDirection === 'next'
+                          ? 'linear-gradient(90deg, rgba(59,42,32,0.16) 0%, transparent 26%, rgba(59,42,32,0.08) 100%)'
+                          : 'linear-gradient(270deg, rgba(59,42,32,0.16) 0%, transparent 26%, rgba(59,42,32,0.08) 100%)',
+                    }}
+                  />
+                )}
                 {/* Bookmark Corner Ribbon */}
                 {bookmarks.some((b) => b.page === pNum) && (
                   <div className="absolute top-0 end-3 w-3.5 h-7 bg-primary rounded-b-sm shadow-sm z-30 pointer-events-none" />
@@ -1149,6 +1317,47 @@ export const ReaderView: React.FC = () => {
           </div>
         )}
       </main>
+
+      {/* Dedicated Prev / Next Page Buttons when pageTurnMode === 'buttons' */}
+      {settings.pageTurnMode === 'buttons' && pdf && (
+        <div className="fixed bottom-14 inset-x-0 z-30 px-3 flex items-center justify-between pointer-events-none">
+          <button
+            type="button"
+            disabled={
+              book.reading_dir === 'ltr' ? currentPage <= 1 : currentPage >= pdf.numPages
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              stepPage(book.reading_dir === 'ltr' ? -1 : 1);
+            }}
+            className="pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-full bg-card/92 border border-line shadow-float text-ink flex items-center gap-1 text-xs font-semibold disabled:opacity-30 active:scale-95 transition-transform"
+            aria-label={book.reading_dir === 'ltr' ? t.reader.prevPage : t.reader.nextPage}
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">
+              {book.reading_dir === 'ltr' ? t.reader.prevPage : t.reader.nextPage}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={
+              book.reading_dir === 'ltr' ? currentPage >= pdf.numPages : currentPage <= 1
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              stepPage(book.reading_dir === 'ltr' ? 1 : -1);
+            }}
+            className="pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-full bg-card/92 border border-line shadow-float text-ink flex items-center gap-1 text-xs font-semibold disabled:opacity-30 active:scale-95 transition-transform"
+            aria-label={book.reading_dir === 'ltr' ? t.reader.nextPage : t.reader.prevPage}
+          >
+            <span className="hidden sm:inline">
+              {book.reading_dir === 'ltr' ? t.reader.nextPage : t.reader.prevPage}
+            </span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Bottom Scrubber & Zoom Bar */}
       <footer
@@ -1232,6 +1441,27 @@ export const ReaderView: React.FC = () => {
           x={selection.screenX}
           y={selection.screenY}
           canTranslate={book.has_text_layer === 1}
+          canExpand={selection.startIdx !== undefined && selection.endIdx !== undefined}
+          onExpandPrev={() => {
+            const idxObj = wordIndicesRef.current.get(selection.page);
+            if (!idxObj || selection.startIdx === undefined || selection.endIdx === undefined) return;
+            const nextRange = buildSelectionRangeFromIndices(
+              idxObj,
+              selection.startIdx - 1,
+              selection.endIdx
+            );
+            if (nextRange) setSelection({ ...selection, ...nextRange });
+          }}
+          onExpandNext={() => {
+            const idxObj = wordIndicesRef.current.get(selection.page);
+            if (!idxObj || selection.startIdx === undefined || selection.endIdx === undefined) return;
+            const nextRange = buildSelectionRangeFromIndices(
+              idxObj,
+              selection.startIdx,
+              selection.endIdx + 1
+            );
+            if (nextRange) setSelection({ ...selection, ...nextRange });
+          }}
           onTranslate={() => executeTranslate(selection)}
           onHighlight={async (color: HighlightColor) => {
             const now = Date.now();
@@ -1508,6 +1738,21 @@ export const ReaderView: React.FC = () => {
                     : t.reader.layoutSpread}
               </button>
             ))}
+          </div>
+
+          <div>
+            <span className="block mb-1 text-ink-2">{t.reader.pageTurnMode}</span>
+            <select
+              value={settings.pageTurnMode}
+              onChange={(e) =>
+                updateSettings({ pageTurnMode: e.target.value as typeof settings.pageTurnMode })
+              }
+              className="w-full h-9 px-2 rounded-chip bg-paper-2 border border-line"
+            >
+              <option value="swipe">{t.reader.turnSwipe}</option>
+              <option value="buttons">{t.reader.turnButtons}</option>
+              <option value="tap">{t.reader.turnTap}</option>
+            </select>
           </div>
 
           <div>

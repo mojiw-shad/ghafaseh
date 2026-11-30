@@ -292,6 +292,21 @@ export const SettingsView: React.FC = () => {
           />
         </label>
 
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-ink-2">{t.reader.pageTurnMode}</span>
+          <select
+            value={settings.pageTurnMode}
+            onChange={(e) =>
+              updateSettings({ pageTurnMode: e.target.value as typeof settings.pageTurnMode })
+            }
+            className="h-9 px-2.5 rounded-chip bg-paper-2 border border-line"
+          >
+            <option value="swipe">{t.reader.turnSwipe}</option>
+            <option value="buttons">{t.reader.turnButtons}</option>
+            <option value="tap">{t.reader.turnTap}</option>
+          </select>
+        </div>
+
         <label className="flex items-center justify-between gap-3 cursor-pointer">
           <span className="text-ink-2">{t.settings.pageTurnSound}</span>
           <input

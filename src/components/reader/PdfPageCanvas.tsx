@@ -26,6 +26,8 @@ export interface SelectionPayload {
   sentence: string;
   rects: NormalizedRect[];
   anchor?: TextAnchor;
+  startIdx?: number;
+  endIdx?: number;
   screenX: number;
   screenY: number;
 }
@@ -38,6 +40,7 @@ interface PdfPageCanvasProps {
   readerTheme: ReaderTheme;
   brightness: number;
   annotations: Annotation[];
+  activeSelectionRects?: NormalizedRect[];
   repeatedWordsSet: Set<string>;
   markRepeatedWords: boolean;
   labelMode: LabelMode;
@@ -60,6 +63,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   readerTheme,
   brightness,
   annotations,
+  activeSelectionRects = [],
   repeatedWordsSet,
   markRepeatedWords,
   labelMode,
@@ -83,9 +87,11 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     h: Math.round(cssWidth * zoom * 1.41),
   });
 
-  // Mobile 450ms long-press tracking (Section 6.3 & 7.1)
+  // Mobile long-press & double-tap tracking (Section 6.3 & 7.1)
   const lpTimerRef = useRef<number | null>(null);
   const lpOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const lastTouchTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const touchSelectedRef = useRef(false);
   const [repeatedRects, setRepeatedRects] = useState<Array<{ rect: NormalizedRect; word: string }>>(
     []
   );
@@ -189,17 +195,38 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   }, [markRepeatedWords, repeatedWordsSet, annotations, dims.w]);
 
   const emitWordSelection = (word: IndexedWord, clientX: number, clientY: number) => {
-    const fullText = wordIndexRef.current?.fullText || '';
+    const idxObj = wordIndexRef.current;
+    const fullText = idxObj?.fullText || '';
     const sentence = extractSurroundingSentence(fullText, word.text, word.charStart);
     const anchor = buildTextAnchor(fullText, word);
+    const wordIdx = idxObj ? idxObj.words.findIndex((w) => w.id === word.id) : -1;
+
+    // Anchor floating menu directly above the exact word rect when available
+    let sx = clientX;
+    let sy = clientY;
+    if (textLayerRef.current && word.rects[0]) {
+      const box = textLayerRef.current.getBoundingClientRect();
+      sx = box.left + (word.rects[0].x + word.rects[0].w / 2) * box.width;
+      sy = box.top + word.rects[0].y * box.height;
+    }
+
+    // Clear any native iOS DOM selection so blue handles never fight custom selection
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+
     onSelectPayload({
       page: pageNumber,
       text: word.text,
       sentence,
       rects: word.rects,
       anchor,
-      screenX: clientX,
-      screenY: clientY,
+      startIdx: wordIdx >= 0 ? wordIdx : undefined,
+      endIdx: wordIdx >= 0 ? wordIdx : undefined,
+      screenX: sx,
+      screenY: sy,
     });
   };
 
@@ -249,9 +276,10 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       onPointerDown={(e) => {
         onInteraction?.();
         lpOriginRef.current = { x: e.clientX, y: e.clientY };
+        touchSelectedRef.current = false;
         if (lpTimerRef.current) clearTimeout(lpTimerRef.current);
 
-        // Mobile long-press 450ms (<8px move) -> word selection
+        // Mobile long-press 340ms (<10px move) -> custom word selection (bypasses native iOS handles)
         if (e.pointerType === 'touch') {
           const cx = e.clientX;
           const cy = e.clientY;
@@ -262,9 +290,10 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             const ny = (cy - r.top) / r.height;
             const hit = hitTestWord(wordIndexRef.current, nx, ny);
             if (hit) {
+              touchSelectedRef.current = true;
               emitWordSelection(hit, cx, cy);
             }
-          }, 450);
+          }, 340);
         }
       }}
       onPointerMove={(e) => {
@@ -273,7 +302,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             e.clientX - lpOriginRef.current.x,
             e.clientY - lpOriginRef.current.y
           );
-          if (dist > 8) {
+          if (dist > 10) {
             clearTimeout(lpTimerRef.current);
             lpTimerRef.current = null;
           }
@@ -284,6 +313,34 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
           clearTimeout(lpTimerRef.current);
           lpTimerRef.current = null;
         }
+        if (e.pointerType === 'touch') {
+          // Support clean double-tap word selection on mobile too
+          const now = Date.now();
+          const prevTap = lastTouchTapRef.current;
+          const moved = lpOriginRef.current
+            ? Math.hypot(e.clientX - lpOriginRef.current.x, e.clientY - lpOriginRef.current.y)
+            : 0;
+          if (
+            !touchSelectedRef.current &&
+            moved < 10 &&
+            prevTap &&
+            now - prevTap.time < 320 &&
+            Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) < 28
+          ) {
+            lastTouchTapRef.current = null;
+            if (textLayerRef.current && wordIndexRef.current) {
+              const r = textLayerRef.current.getBoundingClientRect();
+              const nx = (e.clientX - r.left) / r.width;
+              const ny = (e.clientY - r.top) / r.height;
+              const hit = hitTestWord(wordIndexRef.current, nx, ny);
+              if (hit) emitWordSelection(hit, e.clientX, e.clientY);
+            }
+          } else if (moved < 10 && !touchSelectedRef.current) {
+            lastTouchTapRef.current = { x: e.clientX, y: e.clientY, time: now };
+          }
+          return; // Never read native iOS DOM selection on touch
+        }
+
         setTimeout(() => {
           const sel = window.getSelection();
           if (sel && !sel.isCollapsed) {
@@ -336,6 +393,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       <AnnotationOverlay
         annotations={annotations}
         repeatedRects={repeatedRects}
+        activeSelectionRects={activeSelectionRects}
         pageWidth={dims.w}
         pageHeight={dims.h}
         labelMode={labelMode}

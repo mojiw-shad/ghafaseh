@@ -197,6 +197,23 @@ export function lemmatizeCandidates(rawWord: string): string[] {
   if (clean.endsWith('ly') && clean.length > 4) {
     push(clean.slice(0, -2));
     if (clean.endsWith('ily')) push(clean.slice(0, -3) + 'y');
+    if (clean.endsWith('ally')) push(clean.slice(0, -4));
+  }
+  // -ity (e.g. confidentiality -> confidential, curiosity -> curious)
+  if (clean.endsWith('ity') && clean.length > 5) {
+    push(clean.slice(0, -3));
+    push(clean.slice(0, -3) + 'e');
+    if (clean.endsWith('ability')) push(clean.slice(0, -7) + 'able');
+    if (clean.endsWith('ibility')) push(clean.slice(0, -7) + 'ible');
+    if (clean.endsWith('iosity')) push(clean.slice(0, -6) + 'ious');
+  }
+  // -ness / -ment
+  if (clean.endsWith('ness') && clean.length > 6) {
+    push(clean.slice(0, -4));
+    if (clean.endsWith('iness')) push(clean.slice(0, -5) + 'y');
+  }
+  if (clean.endsWith('ment') && clean.length > 6) {
+    push(clean.slice(0, -4));
   }
 
   return candidates;
