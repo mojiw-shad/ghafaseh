@@ -187,37 +187,67 @@ export const ReaderView: React.FC = () => {
     text: string;
   } | null>(null);
 
+  const stageRef = useRef<HTMLElement>(null);
   const activeTasksRef = useRef<Map<number, RenderTask>>(new Map());
   const wordIndicesRef = useRef<Map<number, PageWordIndex>>(new Map());
   const lastTurnTimeRef = useRef<number>(Date.now());
   const lastActivityRef = useRef<number>(Date.now());
   const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
-  const [viewportSize, setViewportSize] = useState({
+  const [stageSize, setStageSize] = useState({
     w: typeof window !== 'undefined' ? window.innerWidth : 1024,
-    h: typeof window !== 'undefined' ? window.innerHeight : 768,
+    h: typeof window !== 'undefined' ? Math.max(300, window.innerHeight - 3) : 765,
   });
-  const viewportWidth = viewportSize.w;
+  const viewportWidth = stageSize.w;
 
-  // Resize tracking
+  // Measure actual <main> stage dimensions via ResizeObserver
+  const hasBook = Boolean(book);
   useEffect(() => {
-    const onResize = () =>
-      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+    const el = stageRef.current;
+    const measure = () => {
+      if (el) {
+        const w = el.clientWidth;
+        const h = el.clientHeight;
+        if (w > 0 && h > 0) {
+          setStageSize({ w, h });
+          return;
+        }
+      }
+      setStageSize({
+        w: window.innerWidth,
+        h: Math.max(300, window.innerHeight - 3),
+      });
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(measure) : null;
+    if (ro && el) ro.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [hasBook]);
 
   const isSpread =
     settings.readerLayout === 'spread' ||
     (settings.readerLayout === 'auto' && viewportWidth >= 900);
 
-  const pageCssWidth = useMemo(() => {
-    const availW = Math.min(1140, viewportSize.w - 28);
-    const maxHeightFitW = Math.floor((viewportSize.h - 32) / 1.32);
-    if (isSpread && currentPage > 1) {
-      return Math.max(240, Math.min(maxHeightFitW, Math.floor((availW - 16) / 2)));
-    }
-    return Math.max(260, Math.min(680, availW, maxHeightFitW));
-  }, [viewportSize.w, viewportSize.h, isSpread, currentPage]);
+  const twoPagesVisible = Boolean(
+    pdf && isSpread && currentPage > 1 && currentPage + 1 <= pdf.numPages
+  );
+
+  const PAGE_NUMBER_RESERVE_H = 30; // h-6 (24px) + mt-1.5 (6px)
+  const { pageMaxWidth, pageMaxHeight } = useMemo(() => {
+    const isSm = stageSize.w >= 640;
+    const padX = isSm ? 24 : 16; // px-2 sm:px-3
+    const padY = isSm ? 20 : 12; // py-1.5 sm:py-2.5
+    const gapX = twoPagesVisible ? 16 : 0; // gap-4
+    const availW = Math.max(200, Math.min(1440, stageSize.w - padX));
+    const maxW = twoPagesVisible
+      ? Math.max(160, Math.floor((availW - gapX) / 2))
+      : Math.max(200, Math.floor(availW));
+    const maxH = Math.max(180, Math.floor(stageSize.h - padY - PAGE_NUMBER_RESERVE_H - 4));
+    return { pageMaxWidth: maxW, pageMaxHeight: maxH };
+  }, [stageSize.w, stageSize.h, twoPagesVisible]);
 
   // Open PDF document
   useEffect(() => {
@@ -227,6 +257,7 @@ export const ReaderView: React.FC = () => {
     setLoadError(null);
     setMissingFilePrompt(false);
     setDownloadingCloud(false);
+    setZoom(1);
     setCurrentPage(readerTargetPage || book.last_page || 1);
 
     const load = async (password?: string) => {
@@ -353,7 +384,7 @@ export const ReaderView: React.FC = () => {
     if (!showToolbar) return;
     const tmr = setTimeout(() => setShowToolbar(false), 3000);
     return () => clearTimeout(tmr);
-  }, [showToolbar, currentPage]);
+  }, [showToolbar, currentPage, zoom]);
 
   useEffect(() => {
     if (!showPill) return;
@@ -759,6 +790,15 @@ export const ReaderView: React.FC = () => {
         goToPage(1, true);
       } else if (e.key === 'End' && pdf) {
         goToPage(pdf.numPages, true);
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)));
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)));
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setZoom(1);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -861,10 +901,9 @@ export const ReaderView: React.FC = () => {
         ? '#E8D8BC'
         : '#FBF4E6';
 
-  const visiblePages =
-    pdf && isSpread && currentPage > 1 && currentPage + 1 <= pdf.numPages
-      ? [currentPage, currentPage + 1]
-      : [currentPage];
+  const visiblePages = twoPagesVisible
+    ? [currentPage, currentPage + 1]
+    : [currentPage];
 
   const dailyPct =
     goalEval && goalEval.targetToday > 0
@@ -1066,7 +1105,10 @@ export const ReaderView: React.FC = () => {
 
       {/* Main Page Stage */}
       <main
-        className="flex-1 overflow-auto flex justify-center p-2 sm:p-4 page-flip-stage relative"
+        ref={stageRef}
+        className={`flex-1 min-h-0 flex px-2 py-1.5 sm:px-3 sm:py-2.5 page-flip-stage relative ${
+          zoom > 1 ? 'overflow-auto' : 'overflow-hidden'
+        }`}
         onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           const relX = (e.clientX - rect.left) / rect.width;
@@ -1089,7 +1131,7 @@ export const ReaderView: React.FC = () => {
           setSelection(null);
         }}
         onTouchStart={(e) => {
-          if (e.touches.length === 1 && zoom === 1) {
+          if (e.touches.length === 1 && zoom <= 1) {
             swipeStartRef.current = {
               x: e.touches[0].clientX,
               y: e.touches[0].clientY,
@@ -1106,7 +1148,7 @@ export const ReaderView: React.FC = () => {
             setSelection(null);
           }
           if (isDraggingPage || (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.4)) {
-            const clamped = Math.max(-pageCssWidth, Math.min(pageCssWidth, dx));
+            const clamped = Math.max(-pageMaxWidth, Math.min(pageMaxWidth, dx));
             setDragDx(clamped);
           }
         }}
@@ -1121,7 +1163,7 @@ export const ReaderView: React.FC = () => {
           const dt = Date.now() - swipeStartRef.current.time;
           swipeStartRef.current = null;
 
-          const thresholdPx = Math.max(56, pageCssWidth * 0.24);
+          const thresholdPx = Math.max(56, pageMaxWidth * 0.24);
           const isFastFlick = Math.abs(dx) > 48 && dt < 320;
           if (
             Math.abs(dx) > Math.abs(dy) * 1.35 &&
@@ -1138,7 +1180,7 @@ export const ReaderView: React.FC = () => {
         {pwPrompt ? (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-card border border-line rounded-card p-6 max-w-sm w-full space-y-3 shadow-float"
+            className="m-auto bg-card border border-line rounded-card p-6 max-w-sm w-full space-y-3 shadow-float"
           >
             <p className="text-sm font-semibold text-ink">{t.shelf.passwordPrompt}</p>
             <input
@@ -1169,7 +1211,7 @@ export const ReaderView: React.FC = () => {
         ) : missingFilePrompt ? (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-card border border-line rounded-card p-6 max-w-sm w-full text-center space-y-4 shadow-float"
+            className="m-auto bg-card border border-line rounded-card p-6 max-w-sm w-full text-center space-y-4 shadow-float"
           >
             <p className="text-xs leading-relaxed text-ink-2">{t.reader.missingLocalFile}</p>
             <input
@@ -1220,7 +1262,7 @@ export const ReaderView: React.FC = () => {
             </div>
           </div>
         ) : loadError ? (
-          <div className="bg-card border border-line rounded-card p-6 max-w-sm text-center space-y-3 shadow-float">
+          <div className="m-auto bg-card border border-line rounded-card p-6 max-w-sm text-center space-y-3 shadow-float">
             <p className="text-sm text-danger">{loadError}</p>
             <button
               type="button"
@@ -1231,7 +1273,7 @@ export const ReaderView: React.FC = () => {
             </button>
           </div>
         ) : !pdf ? (
-          <div className="flex flex-col items-center gap-3">
+          <div className="m-auto flex flex-col items-center gap-3">
             {coverRec?.dataUrl && (
               <img
                 src={coverRec.dataUrl}
@@ -1245,7 +1287,7 @@ export const ReaderView: React.FC = () => {
           </div>
         ) : (
           <div
-            className={`relative my-auto flex items-start justify-center gap-3 ${
+            className={`relative mx-auto my-auto flex items-start gap-4 shrink-0 ${
               !isDraggingPage
                 ? 'transition-transform duration-200 ease-out ' +
                   (flipDirection === 'next'
@@ -1261,61 +1303,76 @@ export const ReaderView: React.FC = () => {
                     transformOrigin: dragDx < 0 ? 'left center' : 'right center',
                     transform: `translate3d(${dragDx * 0.14}px, 0, 0) rotateY(${Math.max(
                       -32,
-                      Math.min(32, (dragDx / Math.max(200, pageCssWidth)) * 28)
+                      Math.min(32, (dragDx / Math.max(200, pageMaxWidth)) * 28)
                     )}deg)`,
                   }
                 : undefined
             }
           >
             {visiblePages.map((pNum) => (
-              <div key={pNum} className="relative">
-                <PdfPageCanvas
-                  pdf={pdf}
-                  pageNumber={pNum}
-                  cssWidth={pageCssWidth}
-                  zoom={zoom}
-                  readerTheme={settings.readerTheme}
-                  brightness={settings.readerBrightness}
-                  annotations={annotations.filter((a) => a.page === pNum)}
-                  activeSelectionRects={
-                    selection && selection.page === pNum ? selection.rects : []
-                  }
-                  repeatedWordsSet={repeatedWordsSet}
-                  markRepeatedWords={settings.markRepeatedWords}
-                  labelMode={settings.labelMode}
-                  labelSize={settings.labelSize}
-                  activeTappedAnnId={activeTappedAnnId}
-                  pulseWord={readerHighlightWord}
-                  activeTasksRef={activeTasksRef}
-                  onWordIndexReady={(p, idx) => wordIndicesRef.current.set(p, idx)}
-                  onSelectPayload={(payload) => {
-                    markActivity();
-                    setReaderInteracting(true);
-                    setSelection(payload);
-                  }}
-                  onTapAnnotation={handleTapAnnotation}
-                  onClearSelection={() => {
-                    setSelection(null);
-                    setReaderInteracting(false);
-                  }}
-                  onInteraction={markActivity}
-                />
-                {/* Dynamic Spine Fold Shadow when dragging or flipping */}
-                {(isDraggingPage || flipDirection) && (
-                  <div
-                    className="absolute inset-0 pointer-events-none z-30 rounded-[4px]"
-                    style={{
-                      background:
-                        dragDx < 0 || flipDirection === 'next'
-                          ? 'linear-gradient(90deg, rgba(59,42,32,0.16) 0%, transparent 26%, rgba(59,42,32,0.08) 100%)'
-                          : 'linear-gradient(270deg, rgba(59,42,32,0.16) 0%, transparent 26%, rgba(59,42,32,0.08) 100%)',
+              <div key={pNum} className="flex flex-col items-center shrink-0">
+                <div className="relative">
+                  <PdfPageCanvas
+                    pdf={pdf}
+                    pageNumber={pNum}
+                    cssWidth={pageMaxWidth}
+                    maxCssHeight={pageMaxHeight}
+                    zoom={zoom}
+                    readerTheme={settings.readerTheme}
+                    brightness={settings.readerBrightness}
+                    annotations={annotations.filter((a) => a.page === pNum)}
+                    activeSelectionRects={
+                      selection && selection.page === pNum ? selection.rects : []
+                    }
+                    repeatedWordsSet={repeatedWordsSet}
+                    markRepeatedWords={settings.markRepeatedWords}
+                    labelMode={settings.labelMode}
+                    labelSize={settings.labelSize}
+                    activeTappedAnnId={activeTappedAnnId}
+                    pulseWord={readerHighlightWord}
+                    activeTasksRef={activeTasksRef}
+                    onWordIndexReady={(p, idx) => wordIndicesRef.current.set(p, idx)}
+                    onSelectPayload={(payload) => {
+                      markActivity();
+                      setReaderInteracting(true);
+                      setSelection(payload);
                     }}
+                    onTapAnnotation={handleTapAnnotation}
+                    onClearSelection={() => {
+                      setSelection(null);
+                      setReaderInteracting(false);
+                    }}
+                    onInteraction={markActivity}
                   />
-                )}
-                {/* Bookmark Corner Ribbon */}
-                {bookmarks.some((b) => b.page === pNum) && (
-                  <div className="absolute top-0 end-3 w-3.5 h-7 bg-primary rounded-b-sm shadow-sm z-30 pointer-events-none" />
-                )}
+                  {/* Dynamic Spine Fold Shadow when dragging or flipping */}
+                  {(isDraggingPage || flipDirection) && (
+                    <div
+                      className="absolute inset-0 pointer-events-none z-30 rounded-[4px]"
+                      style={{
+                        background:
+                          dragDx < 0 || flipDirection === 'next'
+                            ? 'linear-gradient(90deg, rgba(59,42,32,0.16) 0%, transparent 26%, rgba(59,42,32,0.08) 100%)'
+                            : 'linear-gradient(270deg, rgba(59,42,32,0.16) 0%, transparent 26%, rgba(59,42,32,0.08) 100%)',
+                      }}
+                    />
+                  )}
+                  {/* Bookmark Corner Ribbon */}
+                  {bookmarks.some((b) => b.page === pNum) && (
+                    <div className="absolute top-0 end-3 w-3.5 h-7 bg-primary rounded-b-sm shadow-sm z-30 pointer-events-none" />
+                  )}
+                </div>
+                <div
+                  data-testid={`page-number-${pNum}`}
+                  className={`h-6 mt-1.5 flex items-center justify-center text-xs font-medium tabular-nums select-none ${
+                    settings.readerTheme === 'dark'
+                      ? 'text-[#D9CBB8]/85'
+                      : settings.readerTheme === 'sepia'
+                        ? 'text-[#5C4633]/85'
+                        : 'text-[#6E5644]/85'
+                  }`}
+                >
+                  {interp(t.reader.pageOf, { n: pNum, total: pdf.numPages })}
+                </div>
               </div>
             ))}
           </div>
@@ -1365,7 +1422,7 @@ export const ReaderView: React.FC = () => {
 
       {/* Bottom Scrubber & Zoom Bar */}
       <footer
-        className={`fixed bottom-0 inset-x-0 z-30 bg-card/95 backdrop-blur border-t border-line px-3 py-2 pb-safe flex items-center gap-3 transition-transform duration-200 ${
+        className={`fixed bottom-0 inset-x-0 z-30 bg-card/95 backdrop-blur border-t border-line px-2 sm:px-3 py-2 pb-safe flex items-center gap-1.5 sm:gap-3 transition-transform duration-200 ${
           showToolbar ? 'translate-y-0' : 'translate-y-full'
         }`}
       >
@@ -1373,7 +1430,7 @@ export const ReaderView: React.FC = () => {
           type="button"
           onClick={() => stepPage(-1)}
           disabled={currentPage <= 1}
-          className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30"
+          className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30 shrink-0"
           aria-label="Previous Page"
         >
           {isRtl ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
@@ -1385,11 +1442,11 @@ export const ReaderView: React.FC = () => {
           max={pdf?.numPages || book.page_count}
           value={currentPage}
           onChange={(e) => goToPage(Number(e.target.value), true)}
-          className="flex-1 accent-primary"
+          className="flex-1 min-w-0 accent-primary"
           aria-label="Page Scrubber"
         />
 
-        <span className="text-xs font-medium text-ink-2 shrink-0 min-w-[76px] text-center">
+        <span className="hidden sm:inline-block text-xs font-medium text-ink-2 shrink-0 min-w-[76px] text-center">
           {interp(t.reader.pageOf, { n: currentPage, total: pdf?.numPages || book.page_count })}
         </span>
 
@@ -1397,26 +1454,36 @@ export const ReaderView: React.FC = () => {
           type="button"
           onClick={() => stepPage(1)}
           disabled={currentPage >= (pdf?.numPages || book.page_count)}
-          className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30"
+          className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30 shrink-0"
           aria-label="Next Page"
         >
           {isRtl ? <ChevronLeft className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
         </button>
 
-        <div className="hidden sm:flex items-center gap-1 border-s border-line ps-2">
+        <div className="flex items-center gap-0.5 sm:gap-1 border-s border-line ps-1.5 sm:ps-2 shrink-0">
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.75, +(z - 0.25).toFixed(2)))}
-            className="p-1.5 rounded-full hover:bg-paper-2"
+            disabled={zoom <= 0.5}
+            onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
+            className="p-1.5 rounded-full hover:bg-paper-2 disabled:opacity-30"
             aria-label="Zoom Out"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
-          <span className="text-xs w-10 text-center">{fmt(Math.round(zoom * 100))}%</span>
           <button
             type="button"
+            onClick={() => setZoom(1)}
+            className="text-xs min-w-[38px] text-center rounded-chip px-1 py-0.5 hover:bg-paper-2 tabular-nums"
+            aria-label="Reset Zoom"
+            title="100%"
+          >
+            {fmt(Math.round(zoom * 100))}%
+          </button>
+          <button
+            type="button"
+            disabled={zoom >= 4}
             onClick={() => setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)))}
-            className="p-1.5 rounded-full hover:bg-paper-2"
+            className="p-1.5 rounded-full hover:bg-paper-2 disabled:opacity-30"
             aria-label="Zoom In"
           >
             <ZoomIn className="w-4 h-4" />

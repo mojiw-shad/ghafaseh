@@ -35,15 +35,22 @@ export async function openPdfDocument(
 }
 
 /**
- * Computes canvas scale capping DPR at 2 and total pixels at 4M (iOS memory safety, Section 6.2).
+ * Computes canvas scale fitting within maxCssWidth x maxCssHeight, capping DPR at 2 and total pixels at 4M (iOS memory safety, Section 6.2).
  */
 export function computeSafeCanvasScale(
   page: PDFPageProxy,
-  cssWidth: number,
-  zoom = 1
+  maxCssWidth: number,
+  zoom = 1,
+  maxCssHeight?: number
 ): { viewportScale: number; outputScale: number } {
   const unscaled = page.getViewport({ scale: 1 });
-  const viewportScale = Math.max(0.2, (cssWidth / unscaled.width) * zoom);
+  const scaleW = maxCssWidth / Math.max(1, unscaled.width);
+  const scaleH =
+    maxCssHeight && maxCssHeight > 0
+      ? maxCssHeight / Math.max(1, unscaled.height)
+      : Number.POSITIVE_INFINITY;
+  const fitScale = Math.min(scaleW, scaleH);
+  const viewportScale = Math.max(0.2, fitScale * zoom);
   const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
 
   const rawW = unscaled.width * viewportScale * dpr;
@@ -109,7 +116,8 @@ export async function renderPageToCanvas(
   cssWidth: number,
   zoom: number,
   activeTasks: Map<number, RenderTask>,
-  pageNum: number
+  pageNum: number,
+  maxCssHeight?: number
 ): Promise<{ width: number; height: number; viewport: ReturnType<PDFPageProxy['getViewport']> }> {
   const existingTask = activeTasks.get(pageNum);
   if (existingTask) {
@@ -117,7 +125,7 @@ export async function renderPageToCanvas(
     activeTasks.delete(pageNum);
   }
 
-  const { viewportScale, outputScale } = computeSafeCanvasScale(page, cssWidth, zoom);
+  const { viewportScale, outputScale } = computeSafeCanvasScale(page, cssWidth, zoom, maxCssHeight);
   const viewport = page.getViewport({ scale: viewportScale });
 
   canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
@@ -144,7 +152,7 @@ export async function renderPageToCanvas(
     }
   }
 
-  return { width: viewport.width, height: viewport.height, viewport };
+  return { width: Math.floor(viewport.width), height: Math.floor(viewport.height), viewport };
 }
 
 /**

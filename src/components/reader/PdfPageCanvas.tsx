@@ -36,6 +36,7 @@ interface PdfPageCanvasProps {
   pdf: PDFDocumentProxy;
   pageNumber: number;
   cssWidth: number;
+  maxCssHeight?: number;
   zoom: number;
   readerTheme: ReaderTheme;
   brightness: number;
@@ -59,6 +60,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   pdf,
   pageNumber,
   cssWidth,
+  maxCssHeight,
   zoom,
   readerTheme,
   brightness,
@@ -82,9 +84,14 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   const textLayerRef = useRef<HTMLDivElement>(null);
   const wordIndexRef = useRef<PageWordIndex | null>(null);
 
-  const [dims, setDims] = useState<{ w: number; h: number }>({
-    w: Math.round(cssWidth * zoom),
-    h: Math.round(cssWidth * zoom * 1.41),
+  const [dims, setDims] = useState<{ w: number; h: number }>(() => {
+    const rawH = cssWidth * 1.41;
+    const fitH = maxCssHeight ? Math.min(rawH, maxCssHeight) : rawH;
+    const fitW = Math.min(cssWidth, fitH / 1.41);
+    return {
+      w: Math.max(1, Math.floor(fitW * zoom)),
+      h: Math.max(1, Math.floor(fitH * zoom)),
+    };
   });
 
   // Mobile long-press & double-tap tracking (Section 6.3 & 7.1)
@@ -111,18 +118,21 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
           cssWidth,
           zoom,
           activeTasksRef.current,
-          pageNumber
+          pageNumber,
+          maxCssHeight
         );
         if (cancelled) return;
-        setDims({ w: Math.round(width), h: Math.round(height) });
+        const floorW = Math.floor(width);
+        const floorH = Math.floor(height);
+        setDims({ w: floorW, h: floorH });
 
         // Render PDF.js TextLayer cleanly over canvas
         const textLayerEl = textLayerRef.current;
         if (!textLayerEl) return;
         textLayerEl.innerHTML = '';
         textLayerEl.style.setProperty('--scale-factor', String(viewport.scale));
-        textLayerEl.style.width = `${Math.round(width)}px`;
-        textLayerEl.style.height = `${Math.round(height)}px`;
+        textLayerEl.style.width = `${floorW}px`;
+        textLayerEl.style.height = `${floorH}px`;
 
         const pdfjs = await getPdfJs();
         const textContent = await page.getTextContent();
@@ -173,7 +183,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pdf, pageNumber, cssWidth, zoom, activeTasksRef, onWordIndexReady]);
+  }, [pdf, pageNumber, cssWidth, maxCssHeight, zoom, activeTasksRef, onWordIndexReady]);
 
   // Compute repeated words overlay when enabled
   useEffect(() => {
