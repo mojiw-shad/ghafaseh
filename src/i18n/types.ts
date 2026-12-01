@@ -174,6 +174,12 @@ export interface Translations {
     needFullDictOffline: string;
     tryOnlineLookup: string;
     onlineCachedBadge: string;
+    fetchOnline: string;
+    fetchingOnline: string;
+    onlineResultTitle: string;
+    onlineNoResult: string;
+    onlineNeedInternet: string;
+    tapToApplyMeaning: string;
     sentenceGuide: string;
     openInGoogleTranslate: string;
     openInWiktionary: string;

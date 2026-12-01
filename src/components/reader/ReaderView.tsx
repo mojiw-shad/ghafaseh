@@ -29,6 +29,7 @@ import { db, enqueueOutbox, uuidv7 } from '../../db/dexie';
 import { downloadBookPdfFromR2, uploadBookPdfToR2 } from '../../db/sync';
 import { extractWarmColorFromPixels } from '../../engines/coverColor';
 import {
+  fetchOnlineLookup,
   lookupText,
   translateSentenceFree,
   type LookupResult,
@@ -70,6 +71,8 @@ interface TocItem {
   title: string;
   page: number;
 }
+
+const EMPTY_ANNOTATIONS: Annotation[] = [];
 
 export const ReaderView: React.FC = () => {
   const openBookId = useAppStore((s) => s.openBookId);
@@ -208,14 +211,13 @@ export const ReaderView: React.FC = () => {
         const w = el.clientWidth;
         const h = el.clientHeight;
         if (w > 0 && h > 0) {
-          setStageSize({ w, h });
+          setStageSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
           return;
         }
       }
-      setStageSize({
-        w: window.innerWidth,
-        h: Math.max(300, window.innerHeight - 3),
-      });
+      const fw = window.innerWidth;
+      const fh = Math.max(300, window.innerHeight - 3);
+      setStageSize((prev) => (prev.w === fw && prev.h === fh ? prev : { w: fw, h: fh }));
     };
     measure();
     const ro = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(measure) : null;
@@ -461,15 +463,98 @@ export const ReaderView: React.FC = () => {
     }
   }, [userId, todayKey, settings.calendar, settings.weekStart, settings.streakShieldEnabled, enqueueMedals]);
 
-  // Page-read dwell tracker (Section 8.2)
+  // Page-read dwell tracker (Section 8.2) — batches DB writes every 15s (immediate on first read & flush on hide/unmount)
   useEffect(() => {
     if (!book || !pdf) return;
-    const visiblePages =
+    const pagesToTrack =
       isSpread && currentPage > 1 && currentPage + 1 <= pdf.numPages
         ? [currentPage, currentPage + 1]
         : [currentPage];
 
     let elapsedActiveSec = 0;
+    const pendingSecByPage = new Map<number, number>();
+    const minDwellCache = new Map<number, number>();
+    const markedPages = new Set<number>();
+    let flushing = false;
+
+    const flushDwell = async () => {
+      if (flushing || pendingSecByPage.size === 0) return;
+      flushing = true;
+      const entries = Array.from(pendingSecByPage.entries());
+      pendingSecByPage.clear();
+
+      try {
+        for (const [p, addSec] of entries) {
+          if (addSec <= 0) continue;
+          const key = `${userId}:${book.id}:${p}`;
+          const existing = await db.page_reads.get(key);
+          const now = Date.now();
+          const isFirstRead = !existing;
+          const nextRec: PageRead = {
+            id: key,
+            user_id: userId,
+            book_id: book.id,
+            page: p,
+            first_read_date: existing?.first_read_date || todayKey,
+            seconds: (existing?.seconds || 0) + addSec,
+            updated_at: now,
+          };
+          await db.page_reads.put(nextRec);
+          await enqueueOutbox('page_reads', key, 'union', nextRec);
+
+          const statKey = `${userId}:${todayKey}:${book.id}`;
+          const existingStat = await db.daily_stats.get(statKey);
+          const target = goalEval?.targetToday ?? 0;
+          const newPagesCount = (existingStat?.new_pages || 0) + (isFirstRead ? 1 : 0);
+          const wasMet = (existingStat?.goal_met || 0) === 1;
+          const nowMet = target > 0 && newPagesCount >= target ? 1 : 0;
+
+          const statRec: DailyStat = {
+            id: statKey,
+            user_id: userId,
+            date: todayKey,
+            book_id: book.id,
+            new_pages: newPagesCount,
+            seconds: (existingStat?.seconds || 0) + addSec,
+            target,
+            goal_met: Math.max(existingStat?.goal_met || 0, nowMet),
+            updated_at: now,
+          };
+          await db.daily_stats.put(statRec);
+          await enqueueOutbox('daily_stats', statKey, 'upsert', statRec);
+
+          if (isFirstRead) {
+            if (!wasMet && nowMet === 1) {
+              triggerHaptic(settings.celebrationHaptics, 20);
+              showToast({ message: t.reader.goalCompletedToast });
+            }
+
+            // Check book completion (Section 8.5)
+            const allBookReads = await db.page_reads.where('book_id').equals(book.id).toArray();
+            if (book.status !== 'finished' && isBookCompleted(book, allBookReads, activeGoal)) {
+              const finishedBook: Book = {
+                ...book,
+                status: 'finished',
+                finished_at: now,
+                updated_at: now,
+              };
+              await db.books.put(finishedBook);
+              await enqueueOutbox('books', book.id, 'upsert', finishedBook);
+              const daysTaken = Math.max(
+                1,
+                Math.ceil((now - book.created_at) / 86400000)
+              );
+              setFinishCelebration({ days: daysTaken, pages: book.page_count });
+            }
+
+            await runMedalEvaluation();
+          }
+        }
+      } finally {
+        flushing = false;
+      }
+    };
+
     const interval = setInterval(async () => {
       if (document.visibilityState !== 'visible') return;
       const idleSec = (Date.now() - lastActivityRef.current) / 1000;
@@ -479,80 +564,43 @@ export const ReaderView: React.FC = () => {
       if (Date.now() - lastTurnTimeRef.current < 1500) return;
 
       elapsedActiveSec += 1;
+      let shouldFlushNow = false;
 
-      for (const p of visiblePages) {
-        const pt = await db.pageText.get(`${book.id}:${p}`);
-        const minDwell = computeMinDwellSeconds(pt?.wordCount ?? 0);
+      for (const p of pagesToTrack) {
+        let minDwell = minDwellCache.get(p);
+        if (minDwell === undefined) {
+          const pt = await db.pageText.get(`${book.id}:${p}`);
+          minDwell = computeMinDwellSeconds(pt?.wordCount ?? 0);
+          minDwellCache.set(p, minDwell);
+        }
         if (elapsedActiveSec < minDwell) continue;
 
-        const key = `${userId}:${book.id}:${p}`;
-        const existing = await db.page_reads.get(key);
-        const now = Date.now();
-        const isFirstRead = !existing;
-        const nextRec: PageRead = {
-          id: key,
-          user_id: userId,
-          book_id: book.id,
-          page: p,
-          first_read_date: existing?.first_read_date || todayKey,
-          seconds: (existing?.seconds || 0) + 1,
-          updated_at: now,
-        };
-        await db.page_reads.put(nextRec);
-        await enqueueOutbox('page_reads', key, 'union', nextRec);
+        const prevPending = pendingSecByPage.get(p) || 0;
+        pendingSecByPage.set(p, prevPending + 1);
 
-        // Update daily_stats
-        const statKey = `${userId}:${todayKey}:${book.id}`;
-        const existingStat = await db.daily_stats.get(statKey);
-        const target = goalEval?.targetToday ?? 0;
-        const newPagesCount = (existingStat?.new_pages || 0) + (isFirstRead ? 1 : 0);
-        const wasMet = (existingStat?.goal_met || 0) === 1;
-        const nowMet = target > 0 && newPagesCount >= target ? 1 : 0;
-
-        const statRec: DailyStat = {
-          id: statKey,
-          user_id: userId,
-          date: todayKey,
-          book_id: book.id,
-          new_pages: newPagesCount,
-          seconds: (existingStat?.seconds || 0) + 1,
-          target,
-          goal_met: Math.max(existingStat?.goal_met || 0, nowMet),
-          updated_at: now,
-        };
-        await db.daily_stats.put(statRec);
-        await enqueueOutbox('daily_stats', statKey, 'upsert', statRec);
-
-        if (isFirstRead) {
-          if (!wasMet && nowMet === 1) {
-            triggerHaptic(settings.celebrationHaptics, 20);
-            showToast({ message: t.reader.goalCompletedToast });
-          }
-
-          // Check book completion (Section 8.5)
-          const allBookReads = await db.page_reads.where('book_id').equals(book.id).toArray();
-          if (book.status !== 'finished' && isBookCompleted(book, allBookReads, activeGoal)) {
-            const finishedBook: Book = {
-              ...book,
-              status: 'finished',
-              finished_at: now,
-              updated_at: now,
-            };
-            await db.books.put(finishedBook);
-            await enqueueOutbox('books', book.id, 'upsert', finishedBook);
-            const daysTaken = Math.max(
-              1,
-              Math.ceil((now - book.created_at) / 86400000)
-            );
-            setFinishCelebration({ days: daysTaken, pages: book.page_count });
-          }
-
-          await runMedalEvaluation();
+        if (!markedPages.has(p)) {
+          markedPages.add(p);
+          shouldFlushNow = true;
         }
+      }
+
+      if (shouldFlushNow || elapsedActiveSec % 15 === 0) {
+        await flushDwell();
       }
     }, 1000);
 
-    return () => clearInterval(interval);
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') {
+        void flushDwell();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      void flushDwell();
+    };
   }, [
     book,
     pdf,
@@ -892,14 +940,39 @@ export const ReaderView: React.FC = () => {
     }
   };
 
-  if (!book) return null;
-
   const readerBg =
     settings.readerTheme === 'dark'
       ? '#1E1611'
       : settings.readerTheme === 'sepia'
         ? '#E8D8BC'
         : '#FBF4E6';
+
+  const annotationsByPage = useMemo(() => {
+    const map = new Map<number, Annotation[]>();
+    for (const a of annotations) {
+      const list = map.get(a.page);
+      if (list) list.push(a);
+      else map.set(a.page, [a]);
+    }
+    return map;
+  }, [annotations]);
+
+  // Sync html/body background & lock body scroll while ReaderView is open (prevents iOS safe-area edge bleed/flicker)
+  useEffect(() => {
+    const prevHtmlBg = document.documentElement.style.backgroundColor;
+    const prevBodyBg = document.body.style.backgroundColor;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.backgroundColor = readerBg;
+    document.body.style.backgroundColor = readerBg;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.documentElement.style.backgroundColor = prevHtmlBg;
+      document.body.style.backgroundColor = prevBodyBg;
+      document.body.style.overflow = prevBodyOverflow;
+    };
+  }, [readerBg]);
+
+  if (!book) return null;
 
   const visiblePages = twoPagesVisible
     ? [currentPage, currentPage + 1]
@@ -912,8 +985,8 @@ export const ReaderView: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-40 flex flex-col select-none overflow-hidden"
-      style={{ backgroundColor: readerBg }}
+      className="fixed inset-0 z-40 flex flex-col select-none overflow-hidden overscroll-none isolate"
+      style={{ backgroundColor: readerBg, touchAction: 'manipulation' }}
     >
       {/* Persistent 3px Daily Progress Bar at top edge (Section 6.4 & 8.6) */}
       <div className="h-[3px] w-full bg-line/60 z-50 shrink-0">
@@ -928,12 +1001,9 @@ export const ReaderView: React.FC = () => {
         />
       </div>
 
-      {/* Top Auto-Hiding Toolbar */}
-      <header
-        className={`fixed top-[3px] inset-x-0 z-30 bg-card/95 backdrop-blur border-b border-line px-3 py-2 flex items-center justify-between gap-2 transition-transform duration-200 ${
-          showToolbar ? 'translate-y-0' : '-translate-y-full'
-        }`}
-      >
+      {/* Top Auto-Hiding Toolbar (unmounted when hidden to avoid WebKit GPU layer flicker) */}
+      {showToolbar && (
+        <header className="fixed top-[3px] inset-x-0 z-30 bg-card border-b border-line px-3 py-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
@@ -1000,7 +1070,8 @@ export const ReaderView: React.FC = () => {
             <Settings2 className="w-5 h-5" />
           </button>
         </div>
-      </header>
+        </header>
+      )}
 
       {/* Daily Progress Pill (Section 8.6) */}
       {(showPill || pillExpanded || showToolbar) && (
@@ -1106,9 +1177,9 @@ export const ReaderView: React.FC = () => {
       {/* Main Page Stage */}
       <main
         ref={stageRef}
-        className={`flex-1 min-h-0 flex px-2 py-1.5 sm:px-3 sm:py-2.5 page-flip-stage relative ${
-          zoom > 1 ? 'overflow-auto' : 'overflow-hidden'
-        }`}
+        className={`flex-1 min-h-0 flex px-2 py-1.5 sm:px-3 sm:py-2.5 relative ${
+          isDraggingPage || flipDirection ? 'page-flip-stage' : ''
+        } ${zoom > 1 ? 'overflow-auto' : 'overflow-hidden'}`}
         onClick={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           const relX = (e.clientX - rect.left) / rect.width;
@@ -1320,7 +1391,7 @@ export const ReaderView: React.FC = () => {
                     zoom={zoom}
                     readerTheme={settings.readerTheme}
                     brightness={settings.readerBrightness}
-                    annotations={annotations.filter((a) => a.page === pNum)}
+                    annotations={annotationsByPage.get(pNum) ?? EMPTY_ANNOTATIONS}
                     activeSelectionRects={
                       selection && selection.page === pNum ? selection.rects : []
                     }
@@ -1420,76 +1491,74 @@ export const ReaderView: React.FC = () => {
         </div>
       )}
 
-      {/* Bottom Scrubber & Zoom Bar */}
-      <footer
-        className={`fixed bottom-0 inset-x-0 z-30 bg-card/95 backdrop-blur border-t border-line px-2 sm:px-3 py-2 pb-safe flex items-center gap-1.5 sm:gap-3 transition-transform duration-200 ${
-          showToolbar ? 'translate-y-0' : 'translate-y-full'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => stepPage(-1)}
-          disabled={currentPage <= 1}
-          className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30 shrink-0"
-          aria-label="Previous Page"
-        >
-          {isRtl ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
-        </button>
-
-        <input
-          type="range"
-          min={1}
-          max={pdf?.numPages || book.page_count}
-          value={currentPage}
-          onChange={(e) => goToPage(Number(e.target.value), true)}
-          className="flex-1 min-w-0 accent-primary"
-          aria-label="Page Scrubber"
-        />
-
-        <span className="hidden sm:inline-block text-xs font-medium text-ink-2 shrink-0 min-w-[76px] text-center">
-          {interp(t.reader.pageOf, { n: currentPage, total: pdf?.numPages || book.page_count })}
-        </span>
-
-        <button
-          type="button"
-          onClick={() => stepPage(1)}
-          disabled={currentPage >= (pdf?.numPages || book.page_count)}
-          className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30 shrink-0"
-          aria-label="Next Page"
-        >
-          {isRtl ? <ChevronLeft className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
-        </button>
-
-        <div className="flex items-center gap-0.5 sm:gap-1 border-s border-line ps-1.5 sm:ps-2 shrink-0">
+      {/* Bottom Scrubber & Zoom Bar (unmounted when hidden to avoid WebKit GPU layer flicker) */}
+      {showToolbar && (
+        <footer className="fixed bottom-0 inset-x-0 z-30 bg-card border-t border-line px-2 sm:px-3 py-2 pb-safe flex items-center gap-1.5 sm:gap-3">
           <button
             type="button"
-            disabled={zoom <= 0.5}
-            onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
-            className="p-1.5 rounded-full hover:bg-paper-2 disabled:opacity-30"
-            aria-label="Zoom Out"
+            onClick={() => stepPage(-1)}
+            disabled={currentPage <= 1}
+            className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30 shrink-0"
+            aria-label="Previous Page"
           >
-            <ZoomOut className="w-4 h-4" />
+            {isRtl ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
           </button>
+
+          <input
+            type="range"
+            min={1}
+            max={pdf?.numPages || book.page_count}
+            value={currentPage}
+            onChange={(e) => goToPage(Number(e.target.value), true)}
+            className="flex-1 min-w-0 accent-primary"
+            aria-label="Page Scrubber"
+          />
+
+          <span className="hidden sm:inline-block text-xs font-medium text-ink-2 shrink-0 min-w-[76px] text-center">
+            {interp(t.reader.pageOf, { n: currentPage, total: pdf?.numPages || book.page_count })}
+          </span>
+
           <button
             type="button"
-            onClick={() => setZoom(1)}
-            className="text-xs min-w-[38px] text-center rounded-chip px-1 py-0.5 hover:bg-paper-2 tabular-nums"
-            aria-label="Reset Zoom"
-            title="100%"
+            onClick={() => stepPage(1)}
+            disabled={currentPage >= (pdf?.numPages || book.page_count)}
+            className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30 shrink-0"
+            aria-label="Next Page"
           >
-            {fmt(Math.round(zoom * 100))}%
+            {isRtl ? <ChevronLeft className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
           </button>
-          <button
-            type="button"
-            disabled={zoom >= 4}
-            onClick={() => setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)))}
-            className="p-1.5 rounded-full hover:bg-paper-2 disabled:opacity-30"
-            aria-label="Zoom In"
-          >
-            <ZoomIn className="w-4 h-4" />
-          </button>
-        </div>
-      </footer>
+
+          <div className="flex items-center gap-0.5 sm:gap-1 border-s border-line ps-1.5 sm:ps-2 shrink-0">
+            <button
+              type="button"
+              disabled={zoom <= 0.5}
+              onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
+              className="p-1.5 rounded-full hover:bg-paper-2 disabled:opacity-30"
+              aria-label="Zoom Out"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1)}
+              className="text-xs min-w-[38px] text-center rounded-chip px-1 py-0.5 hover:bg-paper-2 tabular-nums"
+              aria-label="Reset Zoom"
+              title="100%"
+            >
+              {fmt(Math.round(zoom * 100))}%
+            </button>
+            <button
+              type="button"
+              disabled={zoom >= 4}
+              onClick={() => setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)))}
+              className="p-1.5 rounded-full hover:bg-paper-2 disabled:opacity-30"
+              aria-label="Zoom In"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+          </div>
+        </footer>
+      )}
 
       {/* Return to previous page after large jump */}
       {jumpReturnPage && (
@@ -1642,19 +1711,74 @@ export const ReaderView: React.FC = () => {
             setActiveCard({ ...activeCard, annotation: updAnn });
             showToast({ message: t.translate.savedToVocab });
           }}
-          onRetryOnline={async () => {
-            const fresh = await lookupText(
-              activeCard.annotation.text || '',
-              activeCard.annotation.note || '',
-              { onlineFallbackEnabled: true }
-            );
-            const updAnn = {
+          onFetchOnline={async () => {
+            const wordText = activeCard.annotation.text || '';
+            const res = await fetchOnlineLookup(wordText);
+            if (res.found && res.primaryMeaning && !activeCard.annotation.label_fa) {
+              const now = Date.now();
+              let nextVocabId = activeCard.annotation.vocab_id;
+              if (settings.autoSaveVocab && !nextVocabId) {
+                const vId = uuidv7();
+                const words = wordText.trim().split(/\s+/).filter(Boolean);
+                const newV: Vocab = {
+                  id: vId,
+                  user_id: userId,
+                  type: words.length > 1 ? 'phrase' : 'word',
+                  text: wordText,
+                  lemma: (activeCard.lookup?.lemma || wordText).toLowerCase(),
+                  pos: activeCard.lookup?.matchedPos || null,
+                  ipa: res.ipa || activeCard.lookup?.ipa || null,
+                  meaning_fa: res.primaryMeaning,
+                  meanings_json: JSON.stringify({ online: res.meanings }),
+                  context_sentence: activeCard.annotation.note || null,
+                  book_id: book.id,
+                  book_title: book.title,
+                  page: activeCard.annotation.page,
+                  anchor_json: activeCard.annotation.anchor_json,
+                  note: null,
+                  source_dict_version: activeCard.lookup?.dictVersion || null,
+                  ease: 2.5,
+                  interval_days: 0,
+                  reps: 0,
+                  lapses: 0,
+                  due_date: todayKey,
+                  last_reviewed_at: null,
+                  created_at: now,
+                  updated_at: now,
+                  deleted_at: null,
+                };
+                await db.vocab.put(newV);
+                await enqueueOutbox('vocab', vId, 'upsert', newV);
+                nextVocabId = vId;
+              }
+              const updAnn: Annotation = {
+                ...activeCard.annotation,
+                label_fa: res.primaryMeaning,
+                vocab_id: nextVocabId,
+                updated_at: now,
+              };
+              await db.annotations.put(updAnn);
+              await enqueueOutbox('annotations', updAnn.id, 'upsert', updAnn);
+              setActiveCard((prev) => (prev ? { ...prev, annotation: updAnn } : null));
+            }
+            return res;
+          }}
+          onFetchSentenceOnline={async () => {
+            const sRes = await translateSentenceFree(activeCard.annotation.text || '', {
+              onlineFallbackEnabled: true,
+            });
+            const now = Date.now();
+            const labelFa = sRes.translatedFa || activeCard.annotation.label_fa;
+            const updAnn: Annotation = {
               ...activeCard.annotation,
-              label_fa: fresh.primaryMeaning || activeCard.annotation.label_fa,
-              updated_at: Date.now(),
+              label_fa: labelFa,
+              updated_at: now,
             };
             await db.annotations.put(updAnn);
-            setActiveCard({ ...activeCard, annotation: updAnn, lookup: fresh });
+            await enqueueOutbox('annotations', updAnn.id, 'upsert', updAnn);
+            setActiveCard((prev) =>
+              prev ? { ...prev, annotation: updAnn, sentenceResult: sRes } : null
+            );
           }}
           onDeleteTranslation={async (alsoDeleteVocab) => {
             const removedAnn = activeCard.annotation;

@@ -281,7 +281,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         width: dims.w,
         height: dims.h,
         backgroundColor: readerTheme === 'sepia' ? '#F1E4C8' : '#FFFFFF',
-        filter: `brightness(${brightness}%)`,
+        filter: brightness !== 100 ? `brightness(${brightness}%)` : undefined,
       }}
       onPointerDown={(e) => {
         onInteraction?.();

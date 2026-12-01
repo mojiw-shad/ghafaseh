@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BookmarkCheck,
   Edit3,
   ExternalLink,
   Flag,
   Globe,
+  Loader2,
   Trash2,
   Volume2,
   X,
@@ -13,6 +14,7 @@ import { reportWrongMeaning } from '../../db/sync';
 import {
   saveUserMeaningOverride,
   type LookupResult,
+  type OnlineLookupResult,
   type SentenceLookupResult,
 } from '../../engines/dictionaryEngine';
 import { hasEnglishTtsVoice, speakEnglishWord } from '../../services/ttsService';
@@ -27,7 +29,8 @@ interface TranslationCardProps {
   onClose: () => void;
   onSelectMeaning: (newMeaning: string) => Promise<void>;
   onSaveToVocab: (meaning: string) => Promise<void>;
-  onRetryOnline: () => Promise<void>;
+  onFetchOnline: () => Promise<OnlineLookupResult | null>;
+  onFetchSentenceOnline?: () => Promise<void>;
   onDeleteTranslation: (alsoDeleteVocab: boolean) => Promise<void>;
 }
 
@@ -51,7 +54,8 @@ export const TranslationCard: React.FC<TranslationCardProps> = ({
   onClose,
   onSelectMeaning,
   onSaveToVocab,
-  onRetryOnline,
+  onFetchOnline,
+  onFetchSentenceOnline,
   onDeleteTranslation,
 }) => {
   const settings = useAppStore((s) => s.settings);
@@ -65,10 +69,53 @@ export const TranslationCard: React.FC<TranslationCardProps> = ({
   const [reporting, setReporting] = useState(false);
   const [reportText, setReportText] = useState('');
   const [alsoDeleteVocab, setAlsoDeleteVocab] = useState(false);
+  const [onlineLoading, setOnlineLoading] = useState(false);
+  const [onlineResult, setOnlineResult] = useState<OnlineLookupResult | null>(null);
+  const [onlineNotice, setOnlineNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOnlineLoading(false);
+    setOnlineResult(null);
+    setOnlineNotice(null);
+    setCustomMeaning(annotation.label_fa || '');
+  }, [annotation.id]);
 
   const wordText = annotation.text || lookup?.word || '';
   const isSentence = wordText.trim().split(/\s+/).length > 6;
   const voiceAvailable = hasEnglishTtsVoice();
+
+  const handleFetchOnline = async () => {
+    if (!navigator.onLine) {
+      setOnlineNotice(t.translate.onlineNeedInternet);
+      return;
+    }
+    setOnlineLoading(true);
+    setOnlineNotice(null);
+    try {
+      const res = await onFetchOnline();
+      setOnlineResult(res);
+      if (!res || !res.found) {
+        setOnlineNotice(res?.offline ? t.translate.onlineNeedInternet : t.translate.onlineNoResult);
+      }
+    } finally {
+      setOnlineLoading(false);
+    }
+  };
+
+  const handleFetchSentenceOnline = async () => {
+    if (!onFetchSentenceOnline) return;
+    if (!navigator.onLine) {
+      setOnlineNotice(t.translate.onlineNeedInternet);
+      return;
+    }
+    setOnlineLoading(true);
+    setOnlineNotice(null);
+    try {
+      await onFetchSentenceOnline();
+    } finally {
+      setOnlineLoading(false);
+    }
+  };
 
   const handleSaveCustom = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,17 +224,36 @@ export const TranslationCard: React.FC<TranslationCardProps> = ({
             </div>
           )}
 
-          <a
-            href={`https://translate.google.com/?sl=en&tl=fa&text=${encodeURIComponent(
-              wordText
-            )}&op=translate`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs text-sky hover:underline"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>{t.translate.openInGoogleTranslate}</span>
-          </a>
+          <div className="flex flex-wrap items-center gap-3">
+            {!sentenceResult?.translatedFa && onFetchSentenceOnline && (
+              <button
+                type="button"
+                disabled={onlineLoading}
+                onClick={handleFetchSentenceOnline}
+                data-testid="fetch-online-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-paper-2 border border-line hover:border-primary text-xs font-semibold text-ink disabled:opacity-60"
+              >
+                {onlineLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                ) : (
+                  <Globe className="w-3.5 h-3.5 text-sky" />
+                )}
+                <span>{onlineLoading ? t.translate.fetchingOnline : t.translate.fetchOnline}</span>
+              </button>
+            )}
+            <a
+              href={`https://translate.google.com/?sl=en&tl=fa&text=${encodeURIComponent(
+                wordText
+              )}&op=translate`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs text-sky hover:underline"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{t.translate.openInGoogleTranslate}</span>
+            </a>
+          </div>
+          {onlineNotice && <p className="text-xs text-ink-2">{onlineNotice}</p>}
         </div>
       )}
 
@@ -260,34 +326,35 @@ export const TranslationCard: React.FC<TranslationCardProps> = ({
                     ? t.translate.needFullDictOffline
                     : t.translate.notFound}
               </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditing(true)}
-                  className="text-xs text-primary-text font-semibold hover:underline"
-                >
-                  {lookup?.isProperNoun ? t.translate.addMeaningAnyway : t.translate.editMeaning}
-                </button>
-                {settings.onlineFallbackEnabled && navigator.onLine && (
-                  <button
-                    type="button"
-                    onClick={onRetryOnline}
-                    className="text-xs text-sky font-semibold hover:underline"
-                  >
-                    {t.translate.tryOnlineLookup}
-                  </button>
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                className="text-xs text-primary-text font-semibold hover:underline"
+              >
+                {lookup?.isProperNoun ? t.translate.addMeaningAnyway : t.translate.editMeaning}
+              </button>
+            </div>
+          )}
+
+          {/* Always-available On-Demand Non-AI Online Translation */}
+          <div className="space-y-2 pt-0.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={onlineLoading}
+                onClick={handleFetchOnline}
+                data-testid="fetch-online-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-paper-2 border border-line hover:border-primary text-xs font-semibold text-ink disabled:opacity-60 transition-colors"
+              >
+                {onlineLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />
+                ) : (
+                  <Globe className="w-3.5 h-3.5 text-sky" />
                 )}
-              </div>
-              <div className="flex gap-3 pt-1 text-xs">
-                <a
-                  href={`https://en.wiktionary.org/wiki/${encodeURIComponent(wordText.toLowerCase())}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-sky hover:underline"
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  <span>{t.translate.openInWiktionary}</span>
-                </a>
+                <span>{onlineLoading ? t.translate.fetchingOnline : t.translate.fetchOnline}</span>
+              </button>
+
+              <div className="flex items-center gap-3 text-[11px]">
                 <a
                   href={`https://translate.google.com/?sl=en&tl=fa&text=${encodeURIComponent(wordText)}&op=translate`}
                   target="_blank"
@@ -295,11 +362,86 @@ export const TranslationCard: React.FC<TranslationCardProps> = ({
                   className="inline-flex items-center gap-1 text-sky hover:underline"
                 >
                   <ExternalLink className="w-3 h-3" />
-                  <span>{t.translate.openInGoogleTranslate}</span>
+                  <span>Google Translate</span>
+                </a>
+                <a
+                  href={`https://en.wiktionary.org/wiki/${encodeURIComponent(wordText.toLowerCase())}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-sky hover:underline"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Wiktionary</span>
                 </a>
               </div>
             </div>
-          )}
+
+            {(onlineResult || onlineNotice) && (
+              <div
+                data-testid="online-translation-box"
+                className="bg-paper-2 border border-line rounded-card p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-ink-2">
+                  <span className="inline-flex items-center gap-1">
+                    <Globe className="w-3.5 h-3.5 text-sky" />
+                    <span>{t.translate.onlineResultTitle}</span>
+                  </span>
+                  {onlineResult?.ipa && !lookup?.ipa && (
+                    <span className="font-mono text-ink-3 ltr-isolate" dir="ltr">
+                      {onlineResult.ipa}
+                    </span>
+                  )}
+                </div>
+
+                {onlineResult?.meanings && onlineResult.meanings.length > 0 ? (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {onlineResult.meanings.map((m) => {
+                        const selected = annotation.label_fa === m;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={async () => {
+                              const cleanTarget = wordText.trim();
+                              if (cleanTarget && !cleanTarget.includes(' ')) {
+                                await saveUserMeaningOverride(
+                                  lookup?.lemma || cleanTarget,
+                                  lookup?.matchedPos || 'other',
+                                  m
+                                );
+                              }
+                              await onSelectMeaning(m);
+                            }}
+                            className={`px-2.5 py-1 rounded-chip text-xs transition-colors border ${
+                              selected
+                                ? 'bg-primary text-white border-primary font-semibold'
+                                : 'bg-card text-ink border-line hover:border-primary'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-ink-3">{t.translate.tapToApplyMeaning}</p>
+                  </>
+                ) : (
+                  onlineNotice && <p className="text-xs text-ink-2">{onlineNotice}</p>
+                )}
+
+                {onlineResult?.englishDefinitions && onlineResult.englishDefinitions.length > 0 && (
+                  <div className="pt-1 border-t border-line/70 space-y-1 text-[11px] text-ink-2 ltr-isolate" dir="ltr">
+                    {onlineResult.englishDefinitions.map((def, i) => (
+                      <p key={i} className="line-clamp-2">
+                        <span className="font-semibold text-ink">{def.pos}:</span> {def.definition}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Phrasal Verbs / Idioms */}
           {lookup?.phrases && lookup.phrases.length > 0 && (

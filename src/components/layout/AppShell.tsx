@@ -31,6 +31,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
   const swNeedRefresh = useAppStore((s) => s.swNeedRefresh);
   const swUpdateFn = useAppStore((s) => s.swUpdateFn);
   const setAuthModalOpen = useAppStore((s) => s.setAuthModalOpen);
+  const openBookId = useAppStore((s) => s.openBookId);
   const { t } = useT();
 
   const navItems: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -176,33 +177,35 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
         </main>
       </div>
 
-      {/* Mobile Bottom 4-Tab Bar */}
-      <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-card/95 backdrop-blur border-t border-line flex items-center justify-around pt-1.5 pb-safe"
-        aria-label="Mobile Navigation"
-      >
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              aria-current={active ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center min-w-[64px] min-h-[48px] relative text-xs ${
-                active ? 'text-primary-text font-semibold' : 'text-ink-2'
-              }`}
-            >
-              <Icon className="w-5 h-5 mb-0.5" />
-              <span>{item.label}</span>
-              {item.id === 'vault' && unseenMedalsCount > 0 && (
-                <span className="w-2 h-2 rounded-full bg-accent absolute top-1.5 end-4" />
-              )}
-            </button>
-          );
-        })}
-      </nav>
+      {/* Mobile Bottom 4-Tab Bar (hidden while fullscreen ReaderView is active to prevent iOS compositor bleed-through) */}
+      {!openBookId && (
+        <nav
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-card/95 backdrop-blur border-t border-line flex items-center justify-around pt-1.5 pb-safe"
+          aria-label="Mobile Navigation"
+        >
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex flex-col items-center justify-center min-w-[64px] min-h-[48px] relative text-xs ${
+                  active ? 'text-primary-text font-semibold' : 'text-ink-2'
+                }`}
+              >
+                <Icon className="w-5 h-5 mb-0.5" />
+                <span>{item.label}</span>
+                {item.id === 'vault' && unseenMedalsCount > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-accent absolute top-1.5 end-4" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      )}
     </div>
   );
 };

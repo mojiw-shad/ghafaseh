@@ -1,10 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { db } from '../src/db/dexie';
 import {
+  fetchOnlineLookup,
   lookupText,
   normalizePersianMeaning,
   saveUserMeaningOverride,
   seedMemoryDictionary,
 } from '../src/engines/dictionaryEngine';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('dictionaryEngine (Section 7.4 - 7.9)', () => {
   it('normalizes Arabic Yeh and Kaf into standard Persian', () => {
@@ -51,5 +57,98 @@ describe('dictionaryEngine (Section 7.4 - 7.9)', () => {
     });
     expect(res3.source).toBe('override');
     expect(res3.primaryMeaning).toBe('کوفته');
+  });
+
+  it('fetches normalized non-AI online meanings without overwriting existing offline entries', async () => {
+    await db.dict.put({
+      w: 'book',
+      forms: ['books'],
+      pos: { noun: ['کتاب'] },
+      ipa: '/bʊk/',
+      rank: 10,
+      phr: [],
+      shard: 'bo',
+    });
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('mymemory.translated.net')) {
+        return new Response(
+          JSON.stringify({
+            responseData: { translatedText: 'كتاب' }, // Arabic Kaf to normalize
+            matches: [
+              { translation: 'كتاب', quality: 80 },
+              { translation: 'رزرو کردن', quality: 75 },
+              { translation: 'دفتر', match: 0.8 },
+              { translation: 'book', quality: 90 }, // English echoed back -> ignored
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('dictionaryapi.dev')) {
+        return new Response(
+          JSON.stringify([
+            {
+              phonetic: '/bʊk/',
+              meanings: [
+                {
+                  partOfSpeech: 'noun',
+                  definitions: [{ definition: 'a written or printed work' }],
+                },
+              ],
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const online = await fetchOnlineLookup('book');
+    expect(fetchMock).toHaveBeenCalled();
+    expect(online.found).toBe(true);
+    expect(online.source).toBe('mymemory');
+    expect(online.primaryMeaning).toBe('کتاب');
+    expect(online.meanings).toEqual(['کتاب', 'رزرو کردن', 'دفتر']);
+    expect(online.ipa).toBe('/bʊk/');
+    expect(online.englishDefinitions).toEqual([
+      { pos: 'noun', definition: 'a written or printed work' },
+    ]);
+
+    // Existing rich offline DB entry must stay untouched
+    const cached = await db.dict.get('book');
+    expect(cached?.rank).toBe(10);
+    expect(cached?.forms).toEqual(['books']);
+  });
+
+  it('supports multi-word phrases and reports offline state gracefully', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      return new Response(
+        JSON.stringify({
+          responseData: { translatedText: 'چشم به راه' },
+          matches: [{ translation: 'منتظر', quality: 70 }],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const phraseRes = await fetchOnlineLookup('looking forward');
+    expect(phraseRes.found).toBe(true);
+    expect(phraseRes.meanings).toEqual(['چشم به راه', 'منتظر']);
+
+    const origOnline = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    try {
+      const offRes = await fetchOnlineLookup('serendipity');
+      expect(offRes.found).toBe(false);
+      expect(offRes.offline).toBe(true);
+    } finally {
+      if (origOnline) {
+        Object.defineProperty(navigator, 'onLine', origOnline);
+      } else {
+        Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      }
+    }
   });
 });

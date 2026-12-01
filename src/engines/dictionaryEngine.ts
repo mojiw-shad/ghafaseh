@@ -190,6 +190,225 @@ async function findRecordForWord(word: string): Promise<DictRecord | null> {
   return null;
 }
 
+export interface OnlineLookupResult {
+  found: boolean;
+  word: string;
+  primaryMeaning: string;
+  meanings: string[];
+  ipa: string;
+  englishDefinitions: Array<{ pos: string; definition: string }>;
+  source: 'mymemory' | 'browser-translator' | 'none';
+  offline?: boolean;
+}
+
+/**
+ * Free non-AI online lookup on demand (words AND multi-word phrases),
+ * combining optional browser on-device Translator API, MyMemory En->Fa,
+ * and Free Dictionary API (IPA + English definitions).
+ * Never overwrites rich existing offline dictionary entries.
+ */
+export async function fetchOnlineLookup(rawText: string): Promise<OnlineLookupResult> {
+  const trimmed = rawText.replace(/\s+/g, ' ').trim();
+  if (!trimmed) {
+    return {
+      found: false,
+      word: '',
+      primaryMeaning: '',
+      meanings: [],
+      ipa: '',
+      englishDefinitions: [],
+      source: 'none',
+    };
+  }
+
+  if (typeof fetch === 'undefined' || !navigator.onLine) {
+    return {
+      found: false,
+      word: trimmed,
+      primaryMeaning: '',
+      meanings: [],
+      ipa: '',
+      englishDefinitions: [],
+      source: 'none',
+      offline: true,
+    };
+  }
+
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  const isSingleWord = words.length === 1;
+  const cleanWord = isSingleWord ? normalizeEnglishToken(words[0]) : '';
+
+  const meanings: string[] = [];
+  const seen = new Set<string>();
+  const addCandidateMeaning = (raw: string) => {
+    const norm = normalizePersianMeaning(raw);
+    if (
+      norm &&
+      norm.length <= 80 &&
+      norm.toLowerCase() !== trimmed.toLowerCase() &&
+      norm.toLowerCase() !== cleanWord &&
+      /[\u0600-\u06FF]/.test(norm) &&
+      !seen.has(norm)
+    ) {
+      seen.add(norm);
+      meanings.push(norm);
+    }
+  };
+
+  let source: OnlineLookupResult['source'] = 'none';
+  let ipa = '';
+  const englishDefinitions: Array<{ pos: string; definition: string }> = [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+
+  try {
+    const translatorPromise = (async () => {
+      try {
+        const winAny = (typeof window !== 'undefined' ? window : globalThis) as unknown as {
+          Translator?: {
+            availability?: (opts: { sourceLanguage: string; targetLanguage: string }) => Promise<string>;
+            create?: (opts: { sourceLanguage: string; targetLanguage: string }) => Promise<{
+              translate: (text: string) => Promise<string>;
+            }>;
+          };
+        };
+        if (winAny.Translator?.create) {
+          const avail = winAny.Translator.availability
+            ? await winAny.Translator.availability({ sourceLanguage: 'en', targetLanguage: 'fa' })
+            : 'available';
+          if (avail !== 'unavailable') {
+            const tr = await winAny.Translator.create({
+              sourceLanguage: 'en',
+              targetLanguage: 'fa',
+            });
+            const out = await tr.translate(trimmed);
+            if (out) {
+              addCandidateMeaning(out);
+              if (meanings.length > 0) source = 'browser-translator';
+            }
+          }
+        }
+      } catch {
+        // optional browser API unavailable
+      }
+    })();
+
+    const myMemPromise = fetch(
+      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(trimmed)}&langpair=en|fa`,
+      { signal: controller.signal }
+    );
+
+    const dictApiPromise = cleanWord
+      ? fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanWord)}`, {
+          signal: controller.signal,
+        })
+      : Promise.resolve(null);
+
+    const [, myMemRes, dictApiRes] = await Promise.allSettled([
+      translatorPromise,
+      myMemPromise,
+      dictApiPromise,
+    ]);
+
+    if (myMemRes.status === 'fulfilled' && myMemRes.value.ok) {
+      const mmJson = (await myMemRes.value.json()) as {
+        responseData?: { translatedText?: string };
+        matches?: Array<{ translation?: string; quality?: number | string; match?: number | string }>;
+      };
+      if (mmJson.responseData?.translatedText) {
+        const before = meanings.length;
+        addCandidateMeaning(mmJson.responseData.translatedText);
+        if (meanings.length > before && source === 'none') source = 'mymemory';
+      }
+      if (Array.isArray(mmJson.matches)) {
+        for (const m of mmJson.matches) {
+          if (meanings.length >= 5) break;
+          const q = Number(m.quality ?? 0);
+          const matchScore = Number(m.match ?? 0);
+          if (q >= 50 || matchScore >= 0.7) {
+            if (m.translation) {
+              const before = meanings.length;
+              addCandidateMeaning(m.translation);
+              if (meanings.length > before && source === 'none') source = 'mymemory';
+            }
+          }
+        }
+      }
+    }
+
+    if (dictApiRes.status === 'fulfilled' && dictApiRes.value && dictApiRes.value.ok) {
+      const dJson = (await dictApiRes.value.json()) as Array<{
+        phonetic?: string;
+        phonetics?: Array<{ text?: string }>;
+        meanings?: Array<{
+          partOfSpeech?: string;
+          definitions?: Array<{ definition?: string }>;
+        }>;
+      }>;
+      const first = dJson[0];
+      if (first) {
+        ipa = first.phonetic || first.phonetics?.find((p) => p.text)?.text || '';
+        for (const m of first.meanings || []) {
+          if (englishDefinitions.length >= 2) break;
+          const defText = m.definitions?.[0]?.definition;
+          if (defText) {
+            englishDefinitions.push({
+              pos: m.partOfSpeech || 'other',
+              definition: defText,
+            });
+          }
+        }
+      }
+    }
+
+    // Cache into offline DB only if no offline entry exists yet for this single word
+    if (isSingleWord && cleanWord && meanings.length > 0) {
+      try {
+        const existingInDb = await db.dict.get(cleanWord);
+        if (!existingInDb) {
+          const rawPos = englishDefinitions[0]?.pos || 'other';
+          const mappedPos =
+            rawPos === 'adjective'
+              ? 'adj'
+              : rawPos === 'adverb'
+                ? 'adv'
+                : rawPos === 'noun' || rawPos === 'verb'
+                  ? rawPos
+                  : 'other';
+          const rec: DictRecord = {
+            w: cleanWord,
+            forms: [],
+            pos: { [mappedPos]: meanings.slice(0, 3) },
+            ipa,
+            rank: 99999,
+            phr: [],
+            shard: getShardKey(cleanWord),
+          };
+          memoryEntries.set(cleanWord, rec);
+          await db.dict.put(rec);
+        }
+      } catch {
+        // ignore cache write failure
+      }
+    }
+  } catch {
+    // network error / abort
+  } finally {
+    clearTimeout(timer);
+  }
+
+  return {
+    found: meanings.length > 0,
+    word: trimmed,
+    primaryMeaning: meanings[0] || '',
+    meanings: meanings.slice(0, 5),
+    ipa,
+    englishDefinitions,
+    source: meanings.length > 0 ? source : 'none',
+  };
+}
+
 /**
  * Free non-AI online lookup (MyMemory En->Fa + Free Dictionary API for IPA/POS),
  * immediately persisted into IndexedDB for future offline use.

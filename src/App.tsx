@@ -105,12 +105,14 @@ export const App: React.FC = () => {
       {!settings.onboardingCompleted ? (
         <OnboardingView />
       ) : (
-        <AppShell>
-          {activeTab === 'shelf' && <ShelfView />}
-          {activeTab === 'vocab' && <VocabView />}
-          {activeTab === 'vault' && <VaultView />}
-          {activeTab === 'me' && <MeView />}
-        </AppShell>
+        <div className={openBookId && !animatingOpen ? 'hidden' : undefined}>
+          <AppShell>
+            {activeTab === 'shelf' && <ShelfView />}
+            {activeTab === 'vocab' && <VocabView />}
+            {activeTab === 'vault' && <VaultView />}
+            {activeTab === 'me' && <MeView />}
+          </AppShell>
+        </div>
       )}
 
       {openBookId && <ReaderView />}
