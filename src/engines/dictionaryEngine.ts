@@ -201,10 +201,50 @@ export interface OnlineLookupResult {
   offline?: boolean;
 }
 
+async function tryBrowserTranslator(text: string): Promise<string | null> {
+  try {
+    const winAny = (typeof window !== 'undefined' ? window : globalThis) as unknown as {
+      Translator?: {
+        availability?: (opts: { sourceLanguage: string; targetLanguage: string }) => Promise<string>;
+        create?: (opts: { sourceLanguage: string; targetLanguage: string }) => Promise<{
+          translate: (t: string) => Promise<string>;
+        }>;
+      };
+    };
+    if (!winAny.Translator?.create) return null;
+
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timeoutId = setTimeout(() => resolve(null), 1500);
+    });
+
+    const workPromise = (async () => {
+      const avail = winAny.Translator!.availability
+        ? await winAny.Translator!.availability({ sourceLanguage: 'en', targetLanguage: 'fa' })
+        : 'unavailable';
+      if (avail !== 'available') return null;
+      const tr = await winAny.Translator!.create!({
+        sourceLanguage: 'en',
+        targetLanguage: 'fa',
+      });
+      const out = await tr.translate(text);
+      return out ? normalizePersianMeaning(out) : null;
+    })();
+
+    try {
+      return await Promise.race([workPromise, timeoutPromise]);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Free non-AI online lookup on demand (words AND multi-word phrases),
- * combining optional browser on-device Translator API, MyMemory En->Fa,
- * and Free Dictionary API (IPA + English definitions).
+ * querying the first-party Worker proxy (/api/translate/online) first,
+ * falling back to direct MyMemory + Free Dictionary API for local Vite dev.
  * Never overwrites rich existing offline dictionary entries.
  */
 export async function fetchOnlineLookup(rawText: string): Promise<OnlineLookupResult> {
@@ -259,106 +299,115 @@ export async function fetchOnlineLookup(rawText: string): Promise<OnlineLookupRe
   let ipa = '';
   const englishDefinitions: Array<{ pos: string; definition: string }> = [];
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
+  const proxyController = new AbortController();
+  const proxyTimer = setTimeout(() => proxyController.abort(), 6500);
 
   try {
-    const translatorPromise = (async () => {
-      try {
-        const winAny = (typeof window !== 'undefined' ? window : globalThis) as unknown as {
-          Translator?: {
-            availability?: (opts: { sourceLanguage: string; targetLanguage: string }) => Promise<string>;
-            create?: (opts: { sourceLanguage: string; targetLanguage: string }) => Promise<{
-              translate: (text: string) => Promise<string>;
-            }>;
-          };
-        };
-        if (winAny.Translator?.create) {
-          const avail = winAny.Translator.availability
-            ? await winAny.Translator.availability({ sourceLanguage: 'en', targetLanguage: 'fa' })
-            : 'available';
-          if (avail !== 'unavailable') {
-            const tr = await winAny.Translator.create({
-              sourceLanguage: 'en',
-              targetLanguage: 'fa',
-            });
-            const out = await tr.translate(trimmed);
-            if (out) {
-              addCandidateMeaning(out);
-              if (meanings.length > 0) source = 'browser-translator';
-            }
-          }
-        }
-      } catch {
-        // optional browser API unavailable
-      }
-    })();
-
-    const myMemPromise = fetch(
-      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(trimmed)}&langpair=en|fa`,
-      { signal: controller.signal }
-    );
-
-    const dictApiPromise = cleanWord
-      ? fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanWord)}`, {
-          signal: controller.signal,
-        })
-      : Promise.resolve(null);
-
-    const [, myMemRes, dictApiRes] = await Promise.allSettled([
-      translatorPromise,
-      myMemPromise,
-      dictApiPromise,
+    const [browserOut, proxyRes] = await Promise.all([
+      tryBrowserTranslator(trimmed),
+      fetch(`/api/translate/online?q=${encodeURIComponent(trimmed.slice(0, 450))}`, {
+        signal: proxyController.signal,
+      }).catch(() => null),
     ]);
+    clearTimeout(proxyTimer);
 
-    if (myMemRes.status === 'fulfilled' && myMemRes.value.ok) {
-      const mmJson = (await myMemRes.value.json()) as {
-        responseData?: { translatedText?: string };
-        matches?: Array<{ translation?: string; quality?: number | string; match?: number | string }>;
-      };
-      if (mmJson.responseData?.translatedText) {
-        const before = meanings.length;
-        addCandidateMeaning(mmJson.responseData.translatedText);
-        if (meanings.length > before && source === 'none') source = 'mymemory';
-      }
-      if (Array.isArray(mmJson.matches)) {
-        for (const m of mmJson.matches) {
-          if (meanings.length >= 5) break;
-          const q = Number(m.quality ?? 0);
-          const matchScore = Number(m.match ?? 0);
-          if (q >= 50 || matchScore >= 0.7) {
-            if (m.translation) {
-              const before = meanings.length;
-              addCandidateMeaning(m.translation);
-              if (meanings.length > before && source === 'none') source = 'mymemory';
+    if (browserOut) {
+      const before = meanings.length;
+      addCandidateMeaning(browserOut);
+      if (meanings.length > before) source = 'browser-translator';
+    }
+
+    let handledByProxy = false;
+    if (proxyRes && proxyRes.ok) {
+      try {
+        const proxyJson = (await proxyRes.json()) as Partial<OnlineLookupResult>;
+        if (Array.isArray(proxyJson.meanings)) {
+          for (const m of proxyJson.meanings) {
+            if (meanings.length >= 5) break;
+            const before = meanings.length;
+            addCandidateMeaning(m);
+            if (meanings.length > before && source === 'none') {
+              source = proxyJson.source === 'browser-translator' ? 'browser-translator' : 'mymemory';
             }
           }
         }
+        if (proxyJson.ipa) ipa = proxyJson.ipa;
+        if (Array.isArray(proxyJson.englishDefinitions)) {
+          englishDefinitions.push(...proxyJson.englishDefinitions.slice(0, 2));
+        }
+        handledByProxy = true;
+      } catch {
+        handledByProxy = false;
       }
     }
 
-    if (dictApiRes.status === 'fulfilled' && dictApiRes.value && dictApiRes.value.ok) {
-      const dJson = (await dictApiRes.value.json()) as Array<{
-        phonetic?: string;
-        phonetics?: Array<{ text?: string }>;
-        meanings?: Array<{
-          partOfSpeech?: string;
-          definitions?: Array<{ definition?: string }>;
-        }>;
-      }>;
-      const first = dJson[0];
-      if (first) {
-        ipa = first.phonetic || first.phonetics?.find((p) => p.text)?.text || '';
-        for (const m of first.meanings || []) {
-          if (englishDefinitions.length >= 2) break;
-          const defText = m.definitions?.[0]?.definition;
-          if (defText) {
-            englishDefinitions.push({
-              pos: m.partOfSpeech || 'other',
-              definition: defText,
-            });
+    // Fallback to direct third-party calls if same-origin Worker route is unavailable
+    if (!handledByProxy) {
+      const directController = new AbortController();
+      const directTimer = setTimeout(() => directController.abort(), 5500);
+      try {
+        const myMemPromise = fetch(
+          `https://api.mymemory.translated.net/get?q=${encodeURIComponent(trimmed)}&langpair=en|fa`,
+          { signal: directController.signal }
+        );
+        const dictApiPromise = cleanWord
+          ? fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanWord)}`, {
+              signal: directController.signal,
+            })
+          : Promise.resolve(null);
+
+        const [myMemRes, dictApiRes] = await Promise.allSettled([myMemPromise, dictApiPromise]);
+
+        if (myMemRes.status === 'fulfilled' && myMemRes.value.ok) {
+          const mmJson = (await myMemRes.value.json()) as {
+            responseData?: { translatedText?: string };
+            matches?: Array<{ translation?: string; quality?: number | string; match?: number | string }>;
+          };
+          if (mmJson.responseData?.translatedText) {
+            const before = meanings.length;
+            addCandidateMeaning(mmJson.responseData.translatedText);
+            if (meanings.length > before && source === 'none') source = 'mymemory';
+          }
+          if (Array.isArray(mmJson.matches)) {
+            for (const m of mmJson.matches) {
+              if (meanings.length >= 5) break;
+              const q = Number(m.quality ?? 0);
+              const matchScore = Number(m.match ?? 0);
+              if ((q >= 50 || matchScore >= 0.7) && m.translation) {
+                const before = meanings.length;
+                addCandidateMeaning(m.translation);
+                if (meanings.length > before && source === 'none') source = 'mymemory';
+              }
+            }
           }
         }
+
+        if (dictApiRes.status === 'fulfilled' && dictApiRes.value && dictApiRes.value.ok) {
+          const dJson = (await dictApiRes.value.json()) as Array<{
+            phonetic?: string;
+            phonetics?: Array<{ text?: string }>;
+            meanings?: Array<{
+              partOfSpeech?: string;
+              definitions?: Array<{ definition?: string }>;
+            }>;
+          }>;
+          const first = dJson[0];
+          if (first) {
+            ipa = first.phonetic || first.phonetics?.find((p) => p.text)?.text || '';
+            for (const m of first.meanings || []) {
+              if (englishDefinitions.length >= 2) break;
+              const defText = m.definitions?.[0]?.definition;
+              if (defText) {
+                englishDefinitions.push({
+                  pos: m.partOfSpeech || 'other',
+                  definition: defText,
+                });
+              }
+            }
+          }
+        }
+      } finally {
+        clearTimeout(directTimer);
       }
     }
 
@@ -395,7 +444,7 @@ export async function fetchOnlineLookup(rawText: string): Promise<OnlineLookupRe
   } catch {
     // network error / abort
   } finally {
-    clearTimeout(timer);
+    clearTimeout(proxyTimer);
   }
 
   return {
@@ -702,47 +751,41 @@ export async function translateSentenceFree(
     }
   }
 
-  // Layer A: Browser Translator API (Chrome/Edge experimental on-device)
-  try {
-    const winAny = window as unknown as {
-      Translator?: {
-        availability?: (opts: { sourceLanguage: string; targetLanguage: string }) => Promise<string>;
-        create?: (opts: { sourceLanguage: string; targetLanguage: string }) => Promise<{
-          translate: (text: string) => Promise<string>;
-        }>;
-      };
+  // Layer A: Browser Translator API (strictly 'available' + 1.5s timeout guard)
+  const browserTranslated = await tryBrowserTranslator(cleanSentence);
+  if (browserTranslated) {
+    return {
+      sentence: cleanSentence,
+      translatedFa: browserTranslated,
+      source: 'browser-translator',
+      keywords,
     };
-    if (winAny.Translator?.create) {
-      const avail = winAny.Translator.availability
-        ? await winAny.Translator.availability({ sourceLanguage: 'en', targetLanguage: 'fa' })
-        : 'available';
-      if (avail !== 'unavailable') {
-        const translator = await winAny.Translator.create({
-          sourceLanguage: 'en',
-          targetLanguage: 'fa',
-        });
-        const out = await translator.translate(cleanSentence);
-        if (out) {
+  }
+
+  // Layer B (non-AI free online): same-origin Worker proxy first, fallback to MyMemory
+  if (options.onlineFallbackEnabled !== false && navigator.onLine) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    try {
+      const qSlice = cleanSentence.slice(0, 450);
+      const proxyRes = await fetch(`/api/translate/online?q=${encodeURIComponent(qSlice)}`, {
+        signal: controller.signal,
+      }).catch(() => null);
+      if (proxyRes && proxyRes.ok) {
+        const proxyJson = (await proxyRes.json()) as Partial<OnlineLookupResult>;
+        if (proxyJson.found && proxyJson.primaryMeaning) {
           return {
             sentence: cleanSentence,
-            translatedFa: normalizePersianMeaning(out),
-            source: 'browser-translator',
+            translatedFa: normalizePersianMeaning(proxyJson.primaryMeaning),
+            source: 'mymemory',
             keywords,
           };
         }
       }
-    }
-  } catch {
-    // fall through
-  }
 
-  // Layer B (non-AI free online): MyMemory translation memory API
-  if (options.onlineFallbackEnabled !== false && navigator.onLine) {
-    try {
       const res = await fetch(
-        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-          cleanSentence.slice(0, 450)
-        )}&langpair=en|fa`
+        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(qSlice)}&langpair=en|fa`,
+        { signal: controller.signal }
       );
       if (res.ok) {
         const json = (await res.json()) as {
@@ -760,6 +803,8 @@ export async function translateSentenceFree(
       }
     } catch {
       // fall through
+    } finally {
+      clearTimeout(timer);
     }
   }
 

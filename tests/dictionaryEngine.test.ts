@@ -123,7 +123,10 @@ describe('dictionaryEngine (Section 7.4 - 7.9)', () => {
   });
 
   it('supports multi-word phrases and reports offline state gracefully', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).includes('/api/translate/online')) {
+        return new Response('{}', { status: 404 });
+      }
       return new Response(
         JSON.stringify({
           responseData: { translatedText: 'چشم به راه' },
@@ -148,6 +151,53 @@ describe('dictionaryEngine (Section 7.4 - 7.9)', () => {
         Object.defineProperty(navigator, 'onLine', origOnline);
       } else {
         Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      }
+    }
+  });
+
+  it('prefers same-origin /api/translate/online and skips non-available browser Translator without hanging', async () => {
+    const winAny = window as unknown as {
+      Translator?: {
+        availability?: () => Promise<string>;
+        create?: () => Promise<never>;
+      };
+    };
+    const prevTranslator = winAny.Translator;
+    const createSpy = vi.fn(() => new Promise<never>(() => {})); // never resolves if called
+    winAny.Translator = {
+      availability: async () => 'downloadable',
+      create: createSpy,
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      expect(String(input)).toContain('/api/translate/online?q=sister');
+      return new Response(
+        JSON.stringify({
+          found: true,
+          word: 'sister',
+          primaryMeaning: 'خواهر',
+          meanings: ['خواهر', 'همشیره'],
+          ipa: '/ˈsɪstər/',
+          englishDefinitions: [{ pos: 'noun', definition: 'a female sibling' }],
+          source: 'mymemory',
+        }),
+        { status: 200 }
+      );
+    });
+
+    try {
+      const res = await fetchOnlineLookup('sister');
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(res.found).toBe(true);
+      expect(res.meanings).toEqual(['خواهر', 'همشیره']);
+      expect(res.ipa).toBe('/ˈsɪstər/');
+      expect(res.source).toBe('mymemory');
+    } finally {
+      if (prevTranslator === undefined) {
+        delete winAny.Translator;
+      } else {
+        winAny.Translator = prevTranslator;
       }
     }
   });
