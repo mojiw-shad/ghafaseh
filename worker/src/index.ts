@@ -102,12 +102,21 @@ app.get('/api/translate/online', async (c) => {
 
   let ipa = '';
   const englishDefinitions: Array<{ pos: string; definition: string }> = [];
+  let usedMyMemory = false;
+  let usedGoogle = false;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5500);
 
   try {
-    const [myMemRes, dictRes] = await Promise.allSettled([
+    const [gtxRes, myMemRes, dictRes] = await Promise.allSettled([
+      fetch(
+        `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=fa&dt=t&dt=bd&q=${encodeURIComponent(rawQ)}`,
+        {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'Ghafaseh-PWA/1.0' },
+        }
+      ),
       fetch(
         `https://api.mymemory.translated.net/get?q=${encodeURIComponent(rawQ)}&langpair=en|fa`,
         {
@@ -128,19 +137,62 @@ app.get('/api/translate/online', async (c) => {
 
     if (myMemRes.status === 'fulfilled' && myMemRes.value.ok) {
       const mmJson = (await myMemRes.value.json()) as {
+        quotaFinished?: boolean;
         responseData?: { translatedText?: string };
         matches?: Array<{ translation?: string; quality?: number | string; match?: number | string }>;
       };
-      if (mmJson.responseData?.translatedText) {
-        addMeaning(mmJson.responseData.translatedText);
+      const primaryMm = mmJson.responseData?.translatedText || '';
+      const quotaExhausted =
+        mmJson.quotaFinished === true || primaryMm.toUpperCase().includes('MYMEMORY WARNING');
+      if (!quotaExhausted) {
+        if (primaryMm) {
+          const before = meanings.length;
+          addMeaning(primaryMm);
+          if (meanings.length > before) usedMyMemory = true;
+        }
+        if (Array.isArray(mmJson.matches) && !isSentence) {
+          for (const m of mmJson.matches) {
+            if (meanings.length >= 6) break;
+            const qScore = Number(m.quality ?? 0);
+            const mScore = Number(m.match ?? 0);
+            if ((qScore >= 50 || mScore >= 0.7) && m.translation) {
+              const before = meanings.length;
+              addMeaning(m.translation);
+              if (meanings.length > before) usedMyMemory = true;
+            }
+          }
+        }
       }
-      if (Array.isArray(mmJson.matches) && !isSentence) {
-        for (const m of mmJson.matches) {
-          if (meanings.length >= 5) break;
-          const qScore = Number(m.quality ?? 0);
-          const mScore = Number(m.match ?? 0);
-          if ((qScore >= 50 || mScore >= 0.7) && m.translation) {
-            addMeaning(m.translation);
+    }
+
+    if (gtxRes.status === 'fulfilled' && gtxRes.value.ok) {
+      const gJson = (await gtxRes.value.json()) as unknown[];
+      if (Array.isArray(gJson)) {
+        // data[0]: translated segments
+        if (Array.isArray(gJson[0])) {
+          const joined = (gJson[0] as unknown[])
+            .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+            .join('');
+          if (joined) {
+            const before = meanings.length;
+            addMeaning(joined);
+            if (meanings.length > before) usedGoogle = true;
+          }
+        }
+        // data[1]: bilingual dictionary POS groups [[pos, [term1, term2, ...], ...], ...]
+        if (!isSentence && Array.isArray(gJson[1])) {
+          for (const group of gJson[1] as unknown[]) {
+            if (meanings.length >= 6) break;
+            if (Array.isArray(group) && Array.isArray(group[1])) {
+              for (const term of group[1] as unknown[]) {
+                if (meanings.length >= 6) break;
+                if (typeof term === 'string') {
+                  const before = meanings.length;
+                  addMeaning(term);
+                  if (meanings.length > before) usedGoogle = true;
+                }
+              }
+            }
           }
         }
       }
@@ -180,14 +232,16 @@ app.get('/api/translate/online', async (c) => {
     c.header('Cache-Control', 'public, max-age=3600');
   }
 
+  const resolvedSource = usedGoogle ? 'google-dict' : usedMyMemory ? 'mymemory' : 'none';
+
   return c.json({
     found: meanings.length > 0,
     word: rawQ,
     primaryMeaning: meanings[0] || '',
-    meanings: meanings.slice(0, 5),
+    meanings: meanings.slice(0, 6),
     ipa,
     englishDefinitions,
-    source: meanings.length > 0 ? 'mymemory' : 'none',
+    source: resolvedSource,
   });
 });
 

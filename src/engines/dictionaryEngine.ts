@@ -197,7 +197,7 @@ export interface OnlineLookupResult {
   meanings: string[];
   ipa: string;
   englishDefinitions: Array<{ pos: string; definition: string }>;
-  source: 'mymemory' | 'browser-translator' | 'none';
+  source: 'mymemory' | 'google-dict' | 'browser-translator' | 'none';
   offline?: boolean;
 }
 
@@ -323,11 +323,16 @@ export async function fetchOnlineLookup(rawText: string): Promise<OnlineLookupRe
         const proxyJson = (await proxyRes.json()) as Partial<OnlineLookupResult>;
         if (Array.isArray(proxyJson.meanings)) {
           for (const m of proxyJson.meanings) {
-            if (meanings.length >= 5) break;
+            if (meanings.length >= 6) break;
             const before = meanings.length;
             addCandidateMeaning(m);
             if (meanings.length > before && source === 'none') {
-              source = proxyJson.source === 'browser-translator' ? 'browser-translator' : 'mymemory';
+              source =
+                proxyJson.source === 'browser-translator'
+                  ? 'browser-translator'
+                  : proxyJson.source === 'google-dict'
+                    ? 'google-dict'
+                    : 'mymemory';
             }
           }
         }
@@ -451,7 +456,7 @@ export async function fetchOnlineLookup(rawText: string): Promise<OnlineLookupRe
     found: meanings.length > 0,
     word: trimmed,
     primaryMeaning: meanings[0] || '',
-    meanings: meanings.slice(0, 5),
+    meanings: meanings.slice(0, 6),
     ipa,
     englishDefinitions,
     source: meanings.length > 0 ? source : 'none',
