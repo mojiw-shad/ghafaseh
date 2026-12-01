@@ -197,7 +197,7 @@ export interface OnlineLookupResult {
   meanings: string[];
   ipa: string;
   englishDefinitions: Array<{ pos: string; definition: string }>;
-  source: 'mymemory' | 'google-dict' | 'browser-translator' | 'none';
+  source: 'mymemory' | 'google-dict' | 'wiktionary' | 'browser-translator' | 'none';
   offline?: boolean;
 }
 
@@ -332,56 +332,65 @@ export async function fetchOnlineLookup(rawText: string): Promise<OnlineLookupRe
                   ? 'browser-translator'
                   : proxyJson.source === 'google-dict'
                     ? 'google-dict'
-                    : 'mymemory';
+                    : proxyJson.source === 'wiktionary'
+                      ? 'wiktionary'
+                      : 'mymemory';
             }
           }
         }
         if (proxyJson.ipa) ipa = proxyJson.ipa;
-        if (Array.isArray(proxyJson.englishDefinitions)) {
+        if (Array.isArray(proxyJson.englishDefinitions) && englishDefinitions.length === 0) {
           englishDefinitions.push(...proxyJson.englishDefinitions.slice(0, 2));
         }
-        handledByProxy = true;
+        handledByProxy = Boolean(proxyJson.found && meanings.length > 0);
       } catch {
         handledByProxy = false;
       }
     }
 
-    // Fallback to direct third-party calls if same-origin Worker route is unavailable
+    // Fallback to direct third-party calls if Worker route is unavailable or returned found:false
     if (!handledByProxy) {
       const directController = new AbortController();
       const directTimer = setTimeout(() => directController.abort(), 5500);
       try {
         const myMemPromise = fetch(
-          `https://api.mymemory.translated.net/get?q=${encodeURIComponent(trimmed)}&langpair=en|fa`,
+          `https://api.mymemory.translated.net/get?q=${encodeURIComponent(trimmed)}&langpair=en|fa&de=ghafaseh-reader@users.noreply.github.com`,
           { signal: directController.signal }
         );
-        const dictApiPromise = cleanWord
-          ? fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanWord)}`, {
-              signal: directController.signal,
-            })
-          : Promise.resolve(null);
+        const dictApiPromise =
+          cleanWord && (!ipa || englishDefinitions.length === 0)
+            ? fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanWord)}`, {
+                signal: directController.signal,
+              })
+            : Promise.resolve(null);
 
         const [myMemRes, dictApiRes] = await Promise.allSettled([myMemPromise, dictApiPromise]);
 
         if (myMemRes.status === 'fulfilled' && myMemRes.value.ok) {
           const mmJson = (await myMemRes.value.json()) as {
+            quotaFinished?: boolean;
             responseData?: { translatedText?: string };
             matches?: Array<{ translation?: string; quality?: number | string; match?: number | string }>;
           };
-          if (mmJson.responseData?.translatedText) {
-            const before = meanings.length;
-            addCandidateMeaning(mmJson.responseData.translatedText);
-            if (meanings.length > before && source === 'none') source = 'mymemory';
-          }
-          if (Array.isArray(mmJson.matches)) {
-            for (const m of mmJson.matches) {
-              if (meanings.length >= 5) break;
-              const q = Number(m.quality ?? 0);
-              const matchScore = Number(m.match ?? 0);
-              if ((q >= 50 || matchScore >= 0.7) && m.translation) {
-                const before = meanings.length;
-                addCandidateMeaning(m.translation);
-                if (meanings.length > before && source === 'none') source = 'mymemory';
+          const primaryMm = mmJson.responseData?.translatedText || '';
+          const quotaExhausted =
+            mmJson.quotaFinished === true || primaryMm.toUpperCase().includes('MYMEMORY WARNING');
+          if (!quotaExhausted) {
+            if (primaryMm) {
+              const before = meanings.length;
+              addCandidateMeaning(primaryMm);
+              if (meanings.length > before && source === 'none') source = 'mymemory';
+            }
+            if (Array.isArray(mmJson.matches)) {
+              for (const m of mmJson.matches) {
+                if (meanings.length >= 6) break;
+                const q = Number(m.quality ?? 0);
+                const matchScore = Number(m.match ?? 0);
+                if ((q >= 50 || matchScore >= 0.7) && m.translation) {
+                  const before = meanings.length;
+                  addCandidateMeaning(m.translation);
+                  if (meanings.length > before && source === 'none') source = 'mymemory';
+                }
               }
             }
           }
@@ -398,15 +407,17 @@ export async function fetchOnlineLookup(rawText: string): Promise<OnlineLookupRe
           }>;
           const first = dJson[0];
           if (first) {
-            ipa = first.phonetic || first.phonetics?.find((p) => p.text)?.text || '';
-            for (const m of first.meanings || []) {
-              if (englishDefinitions.length >= 2) break;
-              const defText = m.definitions?.[0]?.definition;
-              if (defText) {
-                englishDefinitions.push({
-                  pos: m.partOfSpeech || 'other',
-                  definition: defText,
-                });
+            if (!ipa) ipa = first.phonetic || first.phonetics?.find((p) => p.text)?.text || '';
+            if (englishDefinitions.length === 0) {
+              for (const m of first.meanings || []) {
+                if (englishDefinitions.length >= 2) break;
+                const defText = m.definitions?.[0]?.definition;
+                if (defText) {
+                  englishDefinitions.push({
+                    pos: m.partOfSpeech || 'other',
+                    definition: defText,
+                  });
+                }
               }
             }
           }

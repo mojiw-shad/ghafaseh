@@ -53,9 +53,51 @@ function normalizePersianEdge(text: string): string {
     .trim();
 }
 
+function extractFaWiktionaryGlosses(wt: string): string[] {
+  const results: string[] = [];
+  // Isolate English section (== انگلیسی == or ==انگلیسی==) until next top-level == heading
+  const engMatch = wt.match(/==\s*انگلیسی\s*==([\s\S]*?)(?:\n==[^=]|$)/);
+  const section = engMatch ? engMatch[1] : wt;
+
+  const cleanWikiLine = (raw: string): string[] => {
+    let txt = raw
+      .replace(/\{\{[^}]*\}\}/g, ' ')
+      .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1')
+      .replace(/'{2,}/g, '')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!txt || txt.startsWith('رده:')) return [];
+    return txt
+      .split(/[؛،,;]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && s.length <= 50 && /[\u0600-\u06FF]/.test(s));
+  };
+
+  let underPosHeading = false;
+  for (const line of section.split('\n')) {
+    const trimmed = line.trim();
+    if (/^===\s*(اسم|فعل|صفت|قید|حرف|ضمیر)/i.test(trimmed)) {
+      underPosHeading = true;
+      continue;
+    }
+    if (trimmed.startsWith('===')) {
+      underPosHeading = false;
+      continue;
+    }
+    if (trimmed.startsWith('#') && !trimmed.startsWith('#*') && !trimmed.startsWith('#:')) {
+      results.push(...cleanWikiLine(trimmed.slice(1)));
+    } else if (underPosHeading && trimmed.startsWith('[[') && !trimmed.includes('رده:')) {
+      results.push(...cleanWikiLine(trimmed));
+    }
+    if (results.length >= 6) break;
+  }
+  return results.slice(0, 6);
+}
+
 app.get('/api/health', (c) => c.json({ ok: true, service: 'ghafaseh-api' }));
 
-// Public non-AI online dictionary/translation lookup (MyMemory + Free Dictionary API)
+// Public non-AI online dictionary/translation lookup
 app.get('/api/translate/online', async (c) => {
   const ip = c.req.header('CF-Connecting-IP') || 'local';
   const bucketKey = `translate:${ip}`;
@@ -75,6 +117,10 @@ app.get('/api/translate/online', async (c) => {
     return jsonError(c, 400, 'INVALID_QUERY', 'Query parameter q must be 1..450 characters');
   }
 
+  const BROWSER_UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const WIKI_UA = 'GhafasehReader/1.0 (https://github.com/mojiw-shad/ghafaseh)';
+
   const tokens = rawQ.split(/\s+/).filter(Boolean);
   const isSentence = tokens.length > 6;
   const maxMeaningLen = isSentence ? 500 : 80;
@@ -85,7 +131,7 @@ app.get('/api/translate/online', async (c) => {
 
   const meanings: string[] = [];
   const seen = new Set<string>();
-  const addMeaning = (raw: string) => {
+  const addMeaning = (raw: string): boolean => {
     const norm = normalizePersianEdge(raw);
     if (
       norm &&
@@ -97,130 +143,199 @@ app.get('/api/translate/online', async (c) => {
     ) {
       seen.add(norm);
       meanings.push(norm);
+      return true;
     }
+    return false;
   };
 
   let ipa = '';
   const englishDefinitions: Array<{ pos: string; definition: string }> = [];
   let usedMyMemory = false;
   let usedGoogle = false;
+  let usedWiktionary = false;
+  const statuses: Record<string, number | string> = {};
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5500);
 
   try {
-    const [gtxRes, myMemRes, dictRes] = await Promise.allSettled([
-      fetch(
-        `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=fa&dt=t&dt=bd&q=${encodeURIComponent(rawQ)}`,
-        {
-          signal: controller.signal,
-          headers: { 'User-Agent': 'Ghafaseh-PWA/1.0' },
-        }
-      ),
-      fetch(
-        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(rawQ)}&langpair=en|fa`,
-        {
-          signal: controller.signal,
-          headers: { 'User-Agent': 'Ghafaseh-PWA/1.0' },
-        }
-      ),
-      cleanSingleWord
-        ? fetch(
-            `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanSingleWord)}`,
-            {
-              signal: controller.signal,
-              headers: { 'User-Agent': 'Ghafaseh-PWA/1.0' },
-            }
-          )
-        : Promise.resolve(null),
-    ]);
+    const [gtxRes, clients5Res, myMemRes, enWiktRes, faWiktRes, dictRes] =
+      await Promise.allSettled([
+        fetch(
+          `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=fa&dt=t&dt=bd&q=${encodeURIComponent(rawQ)}`,
+          { signal: controller.signal, headers: { 'User-Agent': BROWSER_UA } }
+        ),
+        fetch(
+          `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=fa&q=${encodeURIComponent(rawQ)}`,
+          { signal: controller.signal, headers: { 'User-Agent': BROWSER_UA } }
+        ),
+        fetch(
+          `https://api.mymemory.translated.net/get?q=${encodeURIComponent(rawQ)}&langpair=en|fa&de=ghafaseh-reader@users.noreply.github.com`,
+          { signal: controller.signal, headers: { 'User-Agent': WIKI_UA } }
+        ),
+        cleanSingleWord
+          ? fetch(
+              `https://en.wiktionary.org/w/api.php?action=parse&page=${encodeURIComponent(cleanSingleWord)}&prop=wikitext&format=json`,
+              { signal: controller.signal, headers: { 'User-Agent': WIKI_UA } }
+            )
+          : Promise.resolve(null),
+        cleanSingleWord
+          ? fetch(
+              `https://fa.wiktionary.org/w/api.php?action=parse&page=${encodeURIComponent(cleanSingleWord)}&prop=wikitext&format=json`,
+              { signal: controller.signal, headers: { 'User-Agent': WIKI_UA } }
+            )
+          : Promise.resolve(null),
+        cleanSingleWord
+          ? fetch(
+              `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanSingleWord)}`,
+              { signal: controller.signal, headers: { 'User-Agent': WIKI_UA } }
+            )
+          : Promise.resolve(null),
+      ]);
 
-    if (myMemRes.status === 'fulfilled' && myMemRes.value.ok) {
-      const mmJson = (await myMemRes.value.json()) as {
-        quotaFinished?: boolean;
-        responseData?: { translatedText?: string };
-        matches?: Array<{ translation?: string; quality?: number | string; match?: number | string }>;
-      };
-      const primaryMm = mmJson.responseData?.translatedText || '';
-      const quotaExhausted =
-        mmJson.quotaFinished === true || primaryMm.toUpperCase().includes('MYMEMORY WARNING');
-      if (!quotaExhausted) {
-        if (primaryMm) {
-          const before = meanings.length;
-          addMeaning(primaryMm);
-          if (meanings.length > before) usedMyMemory = true;
-        }
-        if (Array.isArray(mmJson.matches) && !isSentence) {
-          for (const m of mmJson.matches) {
-            if (meanings.length >= 6) break;
-            const qScore = Number(m.quality ?? 0);
-            const mScore = Number(m.match ?? 0);
-            if ((qScore >= 50 || mScore >= 0.7) && m.translation) {
-              const before = meanings.length;
-              addMeaning(m.translation);
-              if (meanings.length > before) usedMyMemory = true;
-            }
+    // 1. Google bilingual dictionary (gtx)
+    try {
+      statuses.gtx = gtxRes.status === 'fulfilled' ? gtxRes.value.status : 'err';
+      if (gtxRes.status === 'fulfilled' && gtxRes.value.ok) {
+        const gJson = (await gtxRes.value.json()) as unknown[];
+        if (Array.isArray(gJson)) {
+          if (Array.isArray(gJson[0])) {
+            const joined = (gJson[0] as unknown[])
+              .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+              .join('');
+            if (joined && addMeaning(joined)) usedGoogle = true;
           }
-        }
-      }
-    }
-
-    if (gtxRes.status === 'fulfilled' && gtxRes.value.ok) {
-      const gJson = (await gtxRes.value.json()) as unknown[];
-      if (Array.isArray(gJson)) {
-        // data[0]: translated segments
-        if (Array.isArray(gJson[0])) {
-          const joined = (gJson[0] as unknown[])
-            .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
-            .join('');
-          if (joined) {
-            const before = meanings.length;
-            addMeaning(joined);
-            if (meanings.length > before) usedGoogle = true;
-          }
-        }
-        // data[1]: bilingual dictionary POS groups [[pos, [term1, term2, ...], ...], ...]
-        if (!isSentence && Array.isArray(gJson[1])) {
-          for (const group of gJson[1] as unknown[]) {
-            if (meanings.length >= 6) break;
-            if (Array.isArray(group) && Array.isArray(group[1])) {
-              for (const term of group[1] as unknown[]) {
-                if (meanings.length >= 6) break;
-                if (typeof term === 'string') {
-                  const before = meanings.length;
-                  addMeaning(term);
-                  if (meanings.length > before) usedGoogle = true;
+          if (!isSentence && Array.isArray(gJson[1])) {
+            for (const group of gJson[1] as unknown[]) {
+              if (meanings.length >= 6) break;
+              if (Array.isArray(group) && Array.isArray(group[1])) {
+                for (const term of group[1] as unknown[]) {
+                  if (meanings.length >= 6) break;
+                  if (typeof term === 'string' && addMeaning(term)) usedGoogle = true;
                 }
               }
             }
           }
         }
       }
+    } catch {
+      statuses.gtx = 'parse_err';
     }
 
-    if (dictRes.status === 'fulfilled' && dictRes.value && dictRes.value.ok) {
-      const dJson = (await dictRes.value.json()) as Array<{
-        phonetic?: string;
-        phonetics?: Array<{ text?: string }>;
-        meanings?: Array<{
-          partOfSpeech?: string;
-          definitions?: Array<{ definition?: string }>;
-        }>;
-      }>;
-      const first = dJson[0];
-      if (first) {
-        ipa = first.phonetic || first.phonetics?.find((p) => p.text)?.text || '';
-        for (const m of first.meanings || []) {
-          if (englishDefinitions.length >= 2) break;
-          const defText = m.definitions?.[0]?.definition;
-          if (defText) {
-            englishDefinitions.push({
-              pos: m.partOfSpeech || 'other',
-              definition: defText,
-            });
+    // 2. Google clients5
+    try {
+      statuses.clients5 = clients5Res.status === 'fulfilled' ? clients5Res.value.status : 'err';
+      if (clients5Res.status === 'fulfilled' && clients5Res.value.ok) {
+        const c5 = (await clients5Res.value.json()) as unknown;
+        if (Array.isArray(c5)) {
+          for (const item of c5) {
+            if (typeof item === 'string' && addMeaning(item)) usedGoogle = true;
+            else if (Array.isArray(item) && typeof item[0] === 'string' && addMeaning(item[0])) {
+              usedGoogle = true;
+            }
           }
         }
       }
+    } catch {
+      statuses.clients5 = 'parse_err';
+    }
+
+    // 3. MyMemory (10x quota)
+    try {
+      statuses.mymemory = myMemRes.status === 'fulfilled' ? myMemRes.value.status : 'err';
+      if (myMemRes.status === 'fulfilled' && myMemRes.value.ok) {
+        const mmJson = (await myMemRes.value.json()) as {
+          quotaFinished?: boolean;
+          responseData?: { translatedText?: string };
+          matches?: Array<{ translation?: string; quality?: number | string; match?: number | string }>;
+        };
+        const primaryMm = mmJson.responseData?.translatedText || '';
+        const quotaExhausted =
+          mmJson.quotaFinished === true || primaryMm.toUpperCase().includes('MYMEMORY WARNING');
+        if (quotaExhausted) statuses.mymemory = 'quota';
+        if (!quotaExhausted) {
+          if (primaryMm && addMeaning(primaryMm)) usedMyMemory = true;
+          if (Array.isArray(mmJson.matches) && !isSentence) {
+            for (const m of mmJson.matches) {
+              if (meanings.length >= 6) break;
+              const qScore = Number(m.quality ?? 0);
+              const mScore = Number(m.match ?? 0);
+              if ((qScore >= 50 || mScore >= 0.7) && m.translation && addMeaning(m.translation)) {
+                usedMyMemory = true;
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      statuses.mymemory = 'parse_err';
+    }
+
+    // 4. English Wiktionary Persian translation templates
+    try {
+      statuses.enWikt =
+        enWiktRes.status === 'fulfilled' ? (enWiktRes.value ? enWiktRes.value.status : 'skip') : 'err';
+      if (enWiktRes.status === 'fulfilled' && enWiktRes.value && enWiktRes.value.ok) {
+        const wJson = (await enWiktRes.value.json()) as {
+          parse?: { wikitext?: { '*'?: string } };
+        };
+        const wt = wJson.parse?.wikitext?.['*'] || '';
+        const regex = /\{\{t[t+]?(?:-check)?\|fa(?:-[a-z]+)?\|([^|}]+)/g;
+        let match: RegExpExecArray | null;
+        while ((match = regex.exec(wt)) !== null && meanings.length < 6) {
+          if (addMeaning(match[1])) usedWiktionary = true;
+        }
+      }
+    } catch {
+      statuses.enWikt = 'parse_err';
+    }
+
+    // 5. Persian Wiktionary human glosses
+    try {
+      statuses.faWikt =
+        faWiktRes.status === 'fulfilled' ? (faWiktRes.value ? faWiktRes.value.status : 'skip') : 'err';
+      if (faWiktRes.status === 'fulfilled' && faWiktRes.value && faWiktRes.value.ok) {
+        const fwJson = (await faWiktRes.value.json()) as {
+          parse?: { wikitext?: { '*'?: string } };
+        };
+        const wt = fwJson.parse?.wikitext?.['*'] || '';
+        for (const g of extractFaWiktionaryGlosses(wt)) {
+          if (meanings.length >= 6) break;
+          if (addMeaning(g)) usedWiktionary = true;
+        }
+      }
+    } catch {
+      statuses.faWikt = 'parse_err';
+    }
+
+    // 6. Free Dictionary API (IPA + concise English definitions)
+    try {
+      if (dictRes.status === 'fulfilled' && dictRes.value && dictRes.value.ok) {
+        const dJson = (await dictRes.value.json()) as Array<{
+          phonetic?: string;
+          phonetics?: Array<{ text?: string }>;
+          meanings?: Array<{
+            partOfSpeech?: string;
+            definitions?: Array<{ definition?: string }>;
+          }>;
+        }>;
+        const first = dJson[0];
+        if (first) {
+          ipa = first.phonetic || first.phonetics?.find((p) => p.text)?.text || '';
+          for (const m of first.meanings || []) {
+            if (englishDefinitions.length >= 2) break;
+            const defText = m.definitions?.[0]?.definition;
+            if (defText) {
+              englishDefinitions.push({
+                pos: m.partOfSpeech || 'other',
+                definition: defText,
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore dictionary parse failure
     }
   } catch {
     // upstream timeout or network failure handled cleanly below
@@ -232,7 +347,24 @@ app.get('/api/translate/online', async (c) => {
     c.header('Cache-Control', 'public, max-age=3600');
   }
 
-  const resolvedSource = usedGoogle ? 'google-dict' : usedMyMemory ? 'mymemory' : 'none';
+  const resolvedSource = usedGoogle
+    ? 'google-dict'
+    : usedWiktionary
+      ? 'wiktionary'
+      : usedMyMemory
+        ? 'mymemory'
+        : 'none';
+
+  console.log(
+    JSON.stringify({
+      event: 'online_translate',
+      q: rawQ,
+      found: meanings.length > 0,
+      count: meanings.length,
+      source: resolvedSource,
+      statuses,
+    })
+  );
 
   return c.json({
     found: meanings.length > 0,
