@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import type { PDFPageProxy } from 'pdfjs-dist';
-import { computeSafeCanvasScale } from '../src/services/pdfPipeline';
+import { describe, expect, it, vi } from 'vitest';
+import type { PDFPageProxy, RenderTask } from 'pdfjs-dist';
+import { computeSafeCanvasScale, renderPageToCanvas } from '../src/services/pdfPipeline';
 
 function mockPage(width: number, height: number): PDFPageProxy {
   return {
@@ -56,5 +56,34 @@ describe('computeSafeCanvasScale', () => {
     const vp = page.getViewport({ scale: viewportScale });
     const pixels = vp.width * outputScale * (vp.height * outputScale);
     expect(pixels).toBeLessThanOrEqual(4_000_005);
+  });
+
+  it('forces LTR direction on canvas and 2D context even inside an RTL document', async () => {
+    const prevDocDir = document.documentElement.dir;
+    document.documentElement.dir = 'rtl';
+    const canvas = document.createElement('canvas');
+    const mockCtx = { direction: 'rtl' } as unknown as CanvasRenderingContext2D;
+    const getCtxSpy = vi.spyOn(canvas, 'getContext').mockReturnValue(mockCtx);
+
+    const page = {
+      getViewport: ({ scale }: { scale: number }) => ({
+        width: 595 * scale,
+        height: 842 * scale,
+      }),
+      render: ({ canvasContext }: { canvasContext: CanvasRenderingContext2D }) => {
+        expect(canvasContext.direction).toBe('ltr');
+        return { promise: Promise.resolve(), cancel: () => {} };
+      },
+    } as unknown as PDFPageProxy;
+
+    try {
+      await renderPageToCanvas(page, canvas, 400, 1, new Map<number, RenderTask>(), 1, 600);
+      expect(canvas.dir).toBe('ltr');
+      expect(canvas.style.direction).toBe('ltr');
+      expect(mockCtx.direction).toBe('ltr');
+    } finally {
+      getCtxSpy.mockRestore();
+      document.documentElement.dir = prevDocDir;
+    }
   });
 });

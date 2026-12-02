@@ -276,6 +276,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   return (
     <div
       ref={containerRef}
+      dir="ltr"
       className={`relative mx-auto rounded-[4px] overflow-hidden select-none ${
         readerTheme === 'dark' ? 'shadow-[0_6px_24px_rgba(0,0,0,0.45)]' : 'shadow-card'
       }`}
@@ -397,11 +398,12 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
       }}
     >
       {/* Layer 1: PDF Canvas */}
-      <canvas ref={canvasRef} className={`block ${canvasClass}`} />
+      <canvas ref={canvasRef} dir="ltr" style={{ direction: 'ltr' }} className={`block ${canvasClass}`} />
 
       {/* Layer 2: Transparent Text Layer for selection */}
       <div
         ref={textLayerRef}
+        dir="ltr"
         className="ghafaseh-text-layer z-10"
         onClick={() => onClearSelection()}
       />

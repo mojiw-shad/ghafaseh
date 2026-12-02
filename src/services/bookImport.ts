@@ -124,10 +124,13 @@ export async function importPdfBook(
     const coverVp = page1.getViewport({ scale: coverScale });
 
     const coverCanvas = document.createElement('canvas');
+    coverCanvas.dir = 'ltr';
+    coverCanvas.style.direction = 'ltr';
     coverCanvas.width = Math.max(1, Math.floor(coverVp.width));
     coverCanvas.height = Math.max(1, Math.floor(coverVp.height));
     const coverCtx = coverCanvas.getContext('2d');
     if (coverCtx) {
+      coverCtx.direction = 'ltr';
       await page1.render({ canvasContext: coverCtx, viewport: coverVp }).promise;
     }
     const coverUrl = coverCanvas.toDataURL('image/webp', 0.82);

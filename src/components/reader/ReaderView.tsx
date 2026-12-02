@@ -302,10 +302,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ isAnimatingOpen = false 
             const sc = Math.min(1.5, 600 / Math.max(vpBase.width, vpBase.height));
             const vp = p1.getViewport({ scale: sc });
             const c = document.createElement('canvas');
+            c.dir = 'ltr';
+            c.style.direction = 'ltr';
             c.width = Math.max(1, Math.floor(vp.width));
             c.height = Math.max(1, Math.floor(vp.height));
             const cCtx = c.getContext('2d');
             if (cCtx) {
+              cCtx.direction = 'ltr';
               await p1.render({ canvasContext: cCtx, viewport: vp }).promise;
               const dataUrl = c.toDataURL('image/webp', 0.82);
               const sCan = document.createElement('canvas');

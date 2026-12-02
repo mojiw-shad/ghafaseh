@@ -29,7 +29,8 @@ export async function openPdfDocument(
     password,
     isEvalSupported: false,
     disableFontFace: false,
-    useSystemFonts: true,
+    useSystemFonts: false,
+    standardFontDataUrl: '/pdfjs/standard_fonts/',
   });
   return loadingTask.promise;
 }
@@ -128,6 +129,8 @@ export async function renderPageToCanvas(
   const { viewportScale, outputScale } = computeSafeCanvasScale(page, cssWidth, zoom, maxCssHeight);
   const viewport = page.getViewport({ scale: viewportScale });
 
+  canvas.dir = 'ltr';
+  canvas.style.direction = 'ltr';
   canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
   canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
   canvas.style.width = `${Math.floor(viewport.width)}px`;
@@ -135,6 +138,7 @@ export async function renderPageToCanvas(
 
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context unavailable');
+  ctx.direction = 'ltr';
 
   const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
   const task = page.render({
