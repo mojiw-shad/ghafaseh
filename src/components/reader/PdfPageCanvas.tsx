@@ -276,11 +276,18 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative mx-auto shadow-card rounded-[4px] overflow-hidden select-none"
+      className={`relative mx-auto rounded-[4px] overflow-hidden select-none ${
+        readerTheme === 'dark' ? 'shadow-[0_6px_24px_rgba(0,0,0,0.45)]' : 'shadow-card'
+      }`}
       style={{
         width: dims.w,
         height: dims.h,
-        backgroundColor: readerTheme === 'sepia' ? '#F1E4C8' : '#FFFFFF',
+        backgroundColor:
+          readerTheme === 'dark'
+            ? '#14100D'
+            : readerTheme === 'sepia'
+              ? '#F1E4C8'
+              : '#FFFFFF',
         filter: brightness !== 100 ? `brightness(${brightness}%)` : undefined,
       }}
       onPointerDown={(e) => {

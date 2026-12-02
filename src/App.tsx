@@ -96,7 +96,7 @@ export const App: React.FC = () => {
 
   return (
     <>
-      {!isOnline && (
+      {!isOnline && !openBookId && (
         <div className="bg-paper-2 border-b border-line text-center text-[11px] text-ink-2 py-1 px-3">
           {t.auth.offlineBanner}
         </div>
@@ -115,7 +115,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {openBookId && <ReaderView />}
+      {openBookId && <ReaderView isAnimatingOpen={animatingOpen} />}
 
       {animatingOpen && openBookOrigin && (
         <BookOpenAnimation

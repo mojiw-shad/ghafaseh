@@ -74,7 +74,11 @@ interface TocItem {
 
 const EMPTY_ANNOTATIONS: Annotation[] = [];
 
-export const ReaderView: React.FC = () => {
+interface ReaderViewProps {
+  isAnimatingOpen?: boolean;
+}
+
+export const ReaderView: React.FC<ReaderViewProps> = ({ isAnimatingOpen = false }) => {
   const openBookId = useAppStore((s) => s.openBookId);
   const readerTargetPage = useAppStore((s) => s.readerTargetPage);
   const readerHighlightWord = useAppStore((s) => s.readerHighlightWord);
@@ -957,20 +961,56 @@ export const ReaderView: React.FC = () => {
     return map;
   }, [annotations]);
 
-  // Sync html/body background & lock body scroll while ReaderView is open (prevents iOS safe-area edge bleed/flicker)
+  const chromeSurfaceClass =
+    settings.readerTheme === 'dark'
+      ? 'bg-[#2A1F18] text-[#F1E6D0] border-[#4A392D]'
+      : settings.readerTheme === 'sepia'
+        ? 'bg-[#EFE1C6] text-[#3B2A20] border-[#D1BC97]'
+        : 'bg-card text-ink border-line';
+  const chromeHoverClass =
+    settings.readerTheme === 'dark' ? 'hover:bg-[#3A2B22]' : 'hover:bg-paper-2';
+  const chromeMutedTextClass =
+    settings.readerTheme === 'dark' ? 'text-[#CDBBA0]' : 'text-ink-2';
+
+  // Sync html/body/#root background, color-scheme, height & theme-color meta without body overflow:hidden
   useEffect(() => {
-    const prevHtmlBg = document.documentElement.style.backgroundColor;
-    const prevBodyBg = document.body.style.backgroundColor;
-    const prevBodyOverflow = document.body.style.overflow;
-    document.documentElement.style.backgroundColor = readerBg;
-    document.body.style.backgroundColor = readerBg;
-    document.body.style.overflow = 'hidden';
+    const html = document.documentElement;
+    const body = document.body;
+    const root = document.getElementById('root');
+    const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+
+    const prevHtmlBg = html.style.backgroundColor;
+    const prevHtmlScheme = html.style.colorScheme;
+    const prevHtmlH = html.style.height;
+    const prevBodyBg = body.style.backgroundColor;
+    const prevBodyBgImg = body.style.backgroundImage;
+    const prevBodyH = body.style.height;
+    const prevBodyMinH = body.style.minHeight;
+    const prevRootH = root?.style.height ?? '';
+    const prevThemeColor = themeMeta?.getAttribute('content') ?? '#C0502F';
+
+    html.style.backgroundColor = readerBg;
+    html.style.colorScheme = settings.readerTheme === 'dark' ? 'dark' : 'light';
+    html.style.height = '100%';
+    body.style.backgroundColor = readerBg;
+    body.style.backgroundImage = 'none';
+    body.style.height = '100%';
+    body.style.minHeight = '100%';
+    if (root) root.style.height = '100%';
+    themeMeta?.setAttribute('content', readerBg);
+
     return () => {
-      document.documentElement.style.backgroundColor = prevHtmlBg;
-      document.body.style.backgroundColor = prevBodyBg;
-      document.body.style.overflow = prevBodyOverflow;
+      html.style.backgroundColor = prevHtmlBg;
+      html.style.colorScheme = prevHtmlScheme;
+      html.style.height = prevHtmlH;
+      body.style.backgroundColor = prevBodyBg;
+      body.style.backgroundImage = prevBodyBgImg;
+      body.style.height = prevBodyH;
+      body.style.minHeight = prevBodyMinH;
+      if (root) root.style.height = prevRootH;
+      themeMeta?.setAttribute('content', prevThemeColor);
     };
-  }, [readerBg]);
+  }, [readerBg, settings.readerTheme]);
 
   if (!book) return null;
 
@@ -985,8 +1025,14 @@ export const ReaderView: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-40 flex flex-col select-none overflow-hidden overscroll-none isolate"
-      style={{ backgroundColor: readerBg, touchAction: 'manipulation' }}
+      className={`${
+        isAnimatingOpen ? 'fixed inset-0 z-40' : 'relative w-full h-full'
+      } flex flex-col select-none overflow-hidden overscroll-none`}
+      style={{
+        backgroundColor: readerBg,
+        touchAction: 'manipulation',
+        paddingBottom: 'env(safe-area-inset-bottom)',
+      }}
     >
       {/* Persistent 3px Daily Progress Bar at top edge (Section 6.4 & 8.6) */}
       <div className="h-[3px] w-full bg-line/60 z-50 shrink-0">
@@ -1001,19 +1047,21 @@ export const ReaderView: React.FC = () => {
         />
       </div>
 
-      {/* Top Auto-Hiding Toolbar (unmounted when hidden to avoid WebKit GPU layer flicker) */}
+      {/* Top Auto-Hiding Toolbar (absolute + unmounted when hidden to avoid iOS 26 fixed-edge sampler) */}
       {showToolbar && (
-        <header className="fixed top-[3px] inset-x-0 z-30 bg-card border-b border-line px-3 py-2 flex items-center justify-between gap-2">
+        <header
+          className={`absolute top-[3px] inset-x-0 z-30 border-b px-3 py-2 flex items-center justify-between gap-2 ${chromeSurfaceClass}`}
+        >
         <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
             onClick={closeReader}
-            className="p-2 rounded-full hover:bg-paper-2 text-ink min-w-[44px] min-h-[44px] flex items-center justify-center"
+            className={`p-2 rounded-full ${chromeHoverClass} min-w-[44px] min-h-[44px] flex items-center justify-center`}
             aria-label={t.reader.backToShelf}
           >
             {isRtl ? <ArrowRight className="w-5 h-5" /> : <ArrowLeft className="w-5 h-5" />}
           </button>
-          <h1 className="text-sm font-bold text-ink truncate" dir="auto">
+          <h1 className="text-sm font-bold truncate" dir="auto">
             {book.title}
           </h1>
         </div>
@@ -1022,7 +1070,7 @@ export const ReaderView: React.FC = () => {
           <button
             type="button"
             onClick={() => setGoalSheetOpen(true)}
-            className="p-2 rounded-full hover:bg-paper-2 text-ink-2 min-w-[40px] min-h-[40px] flex items-center justify-center"
+            className={`p-2 rounded-full ${chromeHoverClass} ${chromeMutedTextClass} min-w-[40px] min-h-[40px] flex items-center justify-center`}
             title={t.shelf.setGoal}
             aria-label={t.shelf.setGoal}
           >
@@ -1031,7 +1079,7 @@ export const ReaderView: React.FC = () => {
           <button
             type="button"
             onClick={() => setSearchOpen((v) => !v)}
-            className="p-2 rounded-full hover:bg-paper-2 text-ink-2 min-w-[40px] min-h-[40px] flex items-center justify-center"
+            className={`p-2 rounded-full ${chromeHoverClass} ${chromeMutedTextClass} min-w-[40px] min-h-[40px] flex items-center justify-center`}
             title={t.reader.searchInBook}
             aria-label={t.reader.searchInBook}
           >
@@ -1040,7 +1088,7 @@ export const ReaderView: React.FC = () => {
           <button
             type="button"
             onClick={() => setDrawerTab('toc')}
-            className="p-2 rounded-full hover:bg-paper-2 text-ink-2 min-w-[40px] min-h-[40px] flex items-center justify-center"
+            className={`p-2 rounded-full ${chromeHoverClass} ${chromeMutedTextClass} min-w-[40px] min-h-[40px] flex items-center justify-center`}
             title={t.reader.tocTab}
             aria-label={t.reader.tocTab}
           >
@@ -1049,8 +1097,8 @@ export const ReaderView: React.FC = () => {
           <button
             type="button"
             onClick={toggleBookmark}
-            className={`p-2 rounded-full hover:bg-paper-2 min-w-[40px] min-h-[40px] flex items-center justify-center ${
-              isCurrentBookmarked ? 'text-primary' : 'text-ink-2'
+            className={`p-2 rounded-full ${chromeHoverClass} min-w-[40px] min-h-[40px] flex items-center justify-center ${
+              isCurrentBookmarked ? 'text-primary' : chromeMutedTextClass
             }`}
             aria-label={t.reader.bookmarksTab}
           >
@@ -1063,7 +1111,7 @@ export const ReaderView: React.FC = () => {
           <button
             type="button"
             onClick={() => setDisplayOpen((v) => !v)}
-            className="p-2 rounded-full hover:bg-paper-2 text-ink-2 min-w-[40px] min-h-[40px] flex items-center justify-center"
+            className={`p-2 rounded-full ${chromeHoverClass} ${chromeMutedTextClass} min-w-[40px] min-h-[40px] flex items-center justify-center`}
             title={t.reader.displaySettings}
             aria-label={t.reader.displaySettings}
           >
@@ -1075,11 +1123,11 @@ export const ReaderView: React.FC = () => {
 
       {/* Daily Progress Pill (Section 8.6) */}
       {(showPill || pillExpanded || showToolbar) && (
-        <div className="fixed top-14 inset-x-0 z-20 flex justify-center px-4 pointer-events-none">
+        <div className="absolute top-14 inset-x-0 z-20 flex justify-center px-4 pointer-events-none">
           <button
             type="button"
             onClick={() => setPillExpanded((v) => !v)}
-            className="pointer-events-auto bg-card/95 border border-line rounded-full px-4 py-1.5 shadow-card text-xs font-medium text-ink flex items-center gap-2"
+            className={`pointer-events-auto border rounded-full px-4 py-1.5 shadow-card text-xs font-medium flex items-center gap-2 ${chromeSurfaceClass}`}
           >
             {goalEval ? (
               goalEval.isRestDay ? (
@@ -1109,7 +1157,7 @@ export const ReaderView: React.FC = () => {
 
       {/* Expanded Progress Card */}
       {pillExpanded && (
-        <div className="fixed top-24 inset-x-0 z-30 flex justify-center px-4">
+        <div className="absolute top-24 inset-x-0 z-30 flex justify-center px-4">
           <div className="bg-card border border-line rounded-card p-4 shadow-float max-w-sm w-full text-xs space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-bold text-sm text-ink">{t.goal.title}</span>
@@ -1450,9 +1498,9 @@ export const ReaderView: React.FC = () => {
         )}
       </main>
 
-      {/* Dedicated Prev / Next Page Buttons when pageTurnMode === 'buttons' */}
-      {settings.pageTurnMode === 'buttons' && pdf && (
-        <div className="fixed bottom-14 inset-x-0 z-30 px-3 flex items-center justify-between pointer-events-none">
+      {/* Dedicated Prev / Next Page Buttons when pageTurnMode === 'buttons' (compact corner pills, hidden while footer open) */}
+      {settings.pageTurnMode === 'buttons' && pdf && !showToolbar && (
+        <>
           <button
             type="button"
             disabled={
@@ -1462,7 +1510,8 @@ export const ReaderView: React.FC = () => {
               e.stopPropagation();
               stepPage(book.reading_dir === 'ltr' ? -1 : 1);
             }}
-            className="pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-full bg-card/92 border border-line shadow-float text-ink flex items-center gap-1 text-xs font-semibold disabled:opacity-30 active:scale-95 transition-transform"
+            style={{ bottom: 'max(16px, env(safe-area-inset-bottom))' }}
+            className={`absolute left-3 z-30 min-w-[44px] min-h-[44px] px-3.5 rounded-full border shadow-float flex items-center gap-1 text-xs font-semibold disabled:opacity-30 active:scale-95 transition-transform ${chromeSurfaceClass}`}
             aria-label={book.reading_dir === 'ltr' ? t.reader.prevPage : t.reader.nextPage}
           >
             <ChevronLeft className="w-4 h-4" />
@@ -1480,7 +1529,8 @@ export const ReaderView: React.FC = () => {
               e.stopPropagation();
               stepPage(book.reading_dir === 'ltr' ? 1 : -1);
             }}
-            className="pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-full bg-card/92 border border-line shadow-float text-ink flex items-center gap-1 text-xs font-semibold disabled:opacity-30 active:scale-95 transition-transform"
+            style={{ bottom: 'max(16px, env(safe-area-inset-bottom))' }}
+            className={`absolute right-3 z-30 min-w-[44px] min-h-[44px] px-3.5 rounded-full border shadow-float flex items-center gap-1 text-xs font-semibold disabled:opacity-30 active:scale-95 transition-transform ${chromeSurfaceClass}`}
             aria-label={book.reading_dir === 'ltr' ? t.reader.nextPage : t.reader.prevPage}
           >
             <span className="hidden sm:inline">
@@ -1488,17 +1538,19 @@ export const ReaderView: React.FC = () => {
             </span>
             <ChevronRight className="w-4 h-4" />
           </button>
-        </div>
+        </>
       )}
 
-      {/* Bottom Scrubber & Zoom Bar (unmounted when hidden to avoid WebKit GPU layer flicker) */}
+      {/* Bottom Scrubber & Zoom Bar (absolute + unmounted when hidden to avoid iOS 26 fixed-edge sampler) */}
       {showToolbar && (
-        <footer className="fixed bottom-0 inset-x-0 z-30 bg-card border-t border-line px-2 sm:px-3 py-2 pb-safe flex items-center gap-1.5 sm:gap-3">
+        <footer
+          className={`absolute bottom-0 inset-x-0 z-30 border-t px-2 sm:px-3 py-2 pb-safe flex items-center gap-1.5 sm:gap-3 ${chromeSurfaceClass}`}
+        >
           <button
             type="button"
             onClick={() => stepPage(-1)}
             disabled={currentPage <= 1}
-            className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30 shrink-0"
+            className={`p-2 rounded-full ${chromeHoverClass} disabled:opacity-30 shrink-0`}
             aria-label="Previous Page"
           >
             {isRtl ? <ChevronRight className="w-5 h-5" /> : <ChevronLeft className="w-5 h-5" />}
@@ -1514,7 +1566,7 @@ export const ReaderView: React.FC = () => {
             aria-label="Page Scrubber"
           />
 
-          <span className="hidden sm:inline-block text-xs font-medium text-ink-2 shrink-0 min-w-[76px] text-center">
+          <span className={`hidden sm:inline-block text-xs font-medium ${chromeMutedTextClass} shrink-0 min-w-[76px] text-center`}>
             {interp(t.reader.pageOf, { n: currentPage, total: pdf?.numPages || book.page_count })}
           </span>
 
@@ -1522,18 +1574,22 @@ export const ReaderView: React.FC = () => {
             type="button"
             onClick={() => stepPage(1)}
             disabled={currentPage >= (pdf?.numPages || book.page_count)}
-            className="p-2 rounded-full hover:bg-paper-2 disabled:opacity-30 shrink-0"
+            className={`p-2 rounded-full ${chromeHoverClass} disabled:opacity-30 shrink-0`}
             aria-label="Next Page"
           >
             {isRtl ? <ChevronLeft className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
           </button>
 
-          <div className="flex items-center gap-0.5 sm:gap-1 border-s border-line ps-1.5 sm:ps-2 shrink-0">
+          <div
+            className={`flex items-center gap-0.5 sm:gap-1 border-s ps-1.5 sm:ps-2 shrink-0 ${
+              settings.readerTheme === 'dark' ? 'border-[#4A392D]' : 'border-line'
+            }`}
+          >
             <button
               type="button"
               disabled={zoom <= 0.5}
               onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
-              className="p-1.5 rounded-full hover:bg-paper-2 disabled:opacity-30"
+              className={`p-1.5 rounded-full ${chromeHoverClass} disabled:opacity-30`}
               aria-label="Zoom Out"
             >
               <ZoomOut className="w-4 h-4" />
@@ -1541,7 +1597,7 @@ export const ReaderView: React.FC = () => {
             <button
               type="button"
               onClick={() => setZoom(1)}
-              className="text-xs min-w-[38px] text-center rounded-chip px-1 py-0.5 hover:bg-paper-2 tabular-nums"
+              className={`text-xs min-w-[38px] text-center rounded-chip px-1 py-0.5 ${chromeHoverClass} tabular-nums`}
               aria-label="Reset Zoom"
               title="100%"
             >
@@ -1551,7 +1607,7 @@ export const ReaderView: React.FC = () => {
               type="button"
               disabled={zoom >= 4}
               onClick={() => setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)))}
-              className="p-1.5 rounded-full hover:bg-paper-2 disabled:opacity-30"
+              className={`p-1.5 rounded-full ${chromeHoverClass} disabled:opacity-30`}
               aria-label="Zoom In"
             >
               <ZoomIn className="w-4 h-4" />
@@ -1569,7 +1625,7 @@ export const ReaderView: React.FC = () => {
             setJumpReturnPage(null);
             goToPage(ret);
           }}
-          className="fixed bottom-16 start-4 z-30 px-3 py-1.5 rounded-full bg-[#3B2A20] text-[#FBF4E6] text-xs shadow-float"
+          className="absolute bottom-16 start-4 z-30 px-3 py-1.5 rounded-full bg-[#3B2A20] text-[#FBF4E6] text-xs shadow-float"
         >
           {interp(t.reader.returnToPage, { n: jumpReturnPage })}
         </button>

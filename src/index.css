@@ -67,10 +67,15 @@
 }
 
 html {
+  height: 100%;
   font-family: 'Vazirmatn', system-ui, -apple-system, sans-serif;
   background-color: var(--paper);
   color: var(--ink);
   -webkit-tap-highlight-color: transparent;
+}
+
+#root {
+  min-height: 100%;
 }
 
 select {
