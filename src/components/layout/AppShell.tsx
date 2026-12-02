@@ -74,14 +74,15 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                   type="button"
                   onClick={() => setActiveTab(item.id)}
                   aria-current={active ? 'page' : undefined}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-chip min-h-[44px] transition-colors relative ${
+                  title={item.label}
+                  className={`w-full flex flex-col lg:flex-row items-center justify-center lg:justify-start gap-1 lg:gap-3 px-1.5 lg:px-3 py-2 lg:py-2.5 rounded-chip min-h-[44px] transition-colors relative ${
                     active
                       ? 'bg-primary text-white font-semibold shadow-subtle'
                       : 'text-ink-2 hover:bg-paper-2'
                   }`}
                 >
                   <Icon className="w-5 h-5 shrink-0" />
-                  <span className="hidden lg:inline text-sm">{item.label}</span>
+                  <span className="text-[11px] leading-tight lg:text-sm">{item.label}</span>
                   {item.id === 'vault' && unseenMedalsCount > 0 && (
                     <span className="w-2.5 h-2.5 rounded-full bg-accent absolute top-2 end-2" />
                   )}
@@ -97,6 +98,8 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             onClick={() =>
               updateSettings({ language: settings.language === 'fa' ? 'en' : 'fa' })
             }
+            title={settings.language === 'fa' ? 'English' : 'فارسی'}
+            aria-label={settings.language === 'fa' ? 'Switch to English' : 'تغییر زبان به فارسی'}
             className="w-full flex items-center justify-center lg:justify-start gap-2 px-2.5 py-2 rounded-chip border border-line text-xs text-ink-2 hover:bg-paper-2 min-h-[40px]"
           >
             <Globe className="w-4 h-4 shrink-0" />
@@ -110,6 +113,24 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             onClick={() => {
               if (userId === LOCAL_USER_ID) setAuthModalOpen(true);
             }}
+            title={
+              !isOnline
+                ? t.auth.offlineBadge
+                : userId === LOCAL_USER_ID
+                  ? t.auth.localModeBadge
+                  : syncStatus === 'syncing'
+                    ? t.auth.syncing
+                    : t.auth.syncedBadge
+            }
+            aria-label={
+              !isOnline
+                ? t.auth.offlineBadge
+                : userId === LOCAL_USER_ID
+                  ? t.auth.localModeBadge
+                  : syncStatus === 'syncing'
+                    ? t.auth.syncing
+                    : t.auth.syncedBadge
+            }
             className="w-full flex items-center justify-center lg:justify-start gap-2 px-2.5 py-2 rounded-chip bg-paper-2 text-xs text-ink-2 min-h-[40px]"
           >
             {!isOnline ? (

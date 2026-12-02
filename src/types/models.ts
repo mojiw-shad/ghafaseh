@@ -67,7 +67,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   readingDirDefault: 'ltr',
   pageTurnMode: 'swipe',
   pageTurnSound: true,
-  labelMode: 'always',
+  labelMode: 'tap',
   labelSize: 'md',
   autoSaveVocab: true,
   markRepeatedWords: false,

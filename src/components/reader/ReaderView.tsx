@@ -200,6 +200,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ isAnimatingOpen = false 
   const lastTurnTimeRef = useRef<number>(Date.now());
   const lastActivityRef = useRef<number>(Date.now());
   const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const lastSwipeAtRef = useRef<number>(0);
+  const activeAnnTapSeqRef = useRef<number>(0);
   const [stageSize, setStageSize] = useState({
     w: typeof window !== 'undefined' ? window.innerWidth : 1024,
     h: typeof window !== 'undefined' ? Math.max(300, window.innerHeight - 3) : 765,
@@ -931,18 +933,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ isAnimatingOpen = false 
       return;
     }
     if (ann.kind === 'translation') {
+      if (activeTappedAnnId === ann.id && activeCard?.annotation.id === ann.id) {
+        activeAnnTapSeqRef.current += 1;
+        setActiveCard(null);
+        setActiveTappedAnnId(null);
+        return;
+      }
+      const seq = ++activeAnnTapSeqRef.current;
       setActiveTappedAnnId(ann.id);
+      setSelection(null);
+      setActiveCard({ annotation: ann, lookup: null, sentenceResult: null });
       const words = (ann.text || '').trim().split(/\s+/);
       if (words.length > 6) {
         const sRes = await translateSentenceFree(ann.text || '', {
           onlineFallbackEnabled: settings.onlineFallbackEnabled,
         });
-        setActiveCard({ annotation: ann, lookup: null, sentenceResult: sRes });
+        if (activeAnnTapSeqRef.current === seq) {
+          setActiveCard({ annotation: ann, lookup: null, sentenceResult: sRes });
+        }
       } else {
         const lookup = await lookupText(ann.text || '', ann.note || '', {
           onlineFallbackEnabled: settings.onlineFallbackEnabled,
         });
-        setActiveCard({ annotation: ann, lookup, sentenceResult: null });
+        if (activeAnnTapSeqRef.current === seq) {
+          setActiveCard({ annotation: ann, lookup, sentenceResult: null });
+        }
       }
     }
   };
@@ -1232,11 +1247,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ isAnimatingOpen = false 
           isDraggingPage || flipDirection ? 'page-flip-stage' : ''
         } ${zoom > 1 ? 'overflow-auto' : 'overflow-hidden'}`}
         onClick={(e) => {
+          if (Date.now() - lastSwipeAtRef.current < 350) return;
           const rect = e.currentTarget.getBoundingClientRect();
           const relX = (e.clientX - rect.left) / rect.width;
           // Do not turn page if user has an active text selection
           const sel = window.getSelection();
           if (sel && !sel.isCollapsed) return;
+
+          if (
+            activeCard ||
+            activeTappedAnnId ||
+            selection ||
+            displayOpen ||
+            searchOpen ||
+            pillExpanded
+          ) {
+            activeAnnTapSeqRef.current += 1;
+            setActiveCard(null);
+            setActiveTappedAnnId(null);
+            setSelection(null);
+            setDisplayOpen(false);
+            setSearchOpen(false);
+            setPillExpanded(false);
+            setReaderInteracting(false);
+            return;
+          }
 
           if (settings.pageTurnMode === 'tap') {
             const dir = book.reading_dir;
@@ -1291,6 +1326,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ isAnimatingOpen = false 
             Math.abs(dx) > Math.abs(dy) * 1.35 &&
             (Math.abs(dx) >= thresholdPx || isFastFlick)
           ) {
+            lastSwipeAtRef.current = Date.now();
             const dir = book.reading_dir;
             if (dx < 0) stepPage(dir === 'ltr' ? 1 : -1);
             else stepPage(dir === 'ltr' ? -1 : 1);
@@ -1707,6 +1743,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({ isAnimatingOpen = false 
           sentenceResult={activeCard.sentenceResult}
           isSavedInVocab={Boolean(activeCard.annotation.vocab_id)}
           onClose={() => {
+            activeAnnTapSeqRef.current += 1;
             setActiveCard(null);
             setActiveTappedAnnId(null);
           }}

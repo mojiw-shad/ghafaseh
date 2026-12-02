@@ -83,7 +83,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         ann,
         rect: first,
         centerX: (first.x + first.w / 2) * pageWidth,
-        topPx: Math.max(2, first.y * pageHeight - fontPx - 5),
+        topPx: Math.max(2, first.y * pageHeight - fontPx - 2),
         fontPx,
         text: shortText,
       };
@@ -142,6 +142,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         parseRects(ann.rects_json).map((r, i) => (
           <div
             key={`${ann.id}-hl-${i}`}
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               onTapAnnotation(ann);
@@ -185,6 +186,8 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
         return rects.map((r, i) => (
           <div
             key={`${ann.id}-ul-${i}`}
+            data-testid={`translation-ul-${ann.id}-${i}`}
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               onTapAnnotation(ann);
@@ -224,17 +227,19 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
             key={`${lbl.ann.id}-lbl`}
             type="button"
             dir="rtl"
+            data-testid={`ruby-label-${lbl.ann.id}`}
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               onTapAnnotation(lbl.ann);
             }}
-            className="absolute pointer-events-auto animate-ruby px-1 py-[1px] rounded-[3px] font-medium whitespace-nowrap shadow-subtle"
+            className="absolute pointer-events-auto animate-ruby px-1 py-0 leading-tight rounded-[3px] font-medium whitespace-nowrap shadow-subtle"
             style={{
               left: lbl.leftPx,
               top: lbl.topPx,
               transform: 'translateX(-50%)',
               fontSize: `${lbl.fontPx}px`,
-              lineHeight: 1.25,
+              lineHeight: 1.18,
               color: labelColor,
               backgroundColor: labelBg,
               fontFamily: 'Vazirmatn, sans-serif',
@@ -253,6 +258,7 @@ export const AnnotationOverlay: React.FC<AnnotationOverlayProps> = ({
           <button
             key={`${ann.id}-note`}
             type="button"
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               onTapAnnotation(ann);

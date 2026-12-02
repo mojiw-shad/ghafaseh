@@ -128,10 +128,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   swUpdateFn: null,
 
   initApp: async () => {
-    const [savedSettingsRaw, accountUid, accountEmail] = await Promise.all([
+    const [savedSettingsRaw, accountUid, accountEmail, migratedLabelMode] = await Promise.all([
       getSyncValue('user_settings'),
       getSyncValue('account_user_id'),
       getSyncValue('account_email'),
+      getSyncValue('migrated_label_mode_tap_v1'),
     ]);
 
     let settings: UserSettings = DEFAULT_SETTINGS;
@@ -141,6 +142,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       } catch {
         settings = DEFAULT_SETTINGS;
       }
+    }
+    if (!migratedLabelMode) {
+      if (settings.labelMode === 'always') {
+        settings = { ...settings, labelMode: 'tap' };
+      }
+      await setSyncValue('migrated_label_mode_tap_v1', '1');
     }
     settings = { ...settings, sessionCount: (settings.sessionCount || 0) + 1 };
     await setSyncValue('user_settings', JSON.stringify(settings));

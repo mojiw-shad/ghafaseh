@@ -94,11 +94,12 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     };
   });
 
-  // Mobile long-press & double-tap tracking (Section 6.3 & 7.1)
+  // Mobile / iPad (touch & Apple Pencil) long-press & double-tap tracking (Section 6.3 & 7.1)
   const lpTimerRef = useRef<number | null>(null);
   const lpOriginRef = useRef<{ x: number; y: number } | null>(null);
   const lastTouchTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const touchSelectedRef = useRef(false);
+  const lastTouchSelectAtRef = useRef<number>(0);
   const [repeatedRects, setRepeatedRects] = useState<Array<{ rect: NormalizedRect; word: string }>>(
     []
   );
@@ -297,8 +298,9 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         touchSelectedRef.current = false;
         if (lpTimerRef.current) clearTimeout(lpTimerRef.current);
 
-        // Mobile long-press 340ms (<10px move) -> custom word selection (bypasses native iOS handles)
-        if (e.pointerType === 'touch') {
+        // Mobile/iPad long-press 340ms (<10px move) -> custom word selection (bypasses native iOS handles)
+        const isTouchLike = e.pointerType === 'touch' || e.pointerType === 'pen';
+        if (isTouchLike) {
           const cx = e.clientX;
           const cy = e.clientY;
           lpTimerRef.current = window.setTimeout(() => {
@@ -309,6 +311,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
             const hit = hitTestWord(wordIndexRef.current, nx, ny);
             if (hit) {
               touchSelectedRef.current = true;
+              lastTouchSelectAtRef.current = Date.now();
               emitWordSelection(hit, cx, cy);
             }
           }, 340);
@@ -331,8 +334,9 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
           clearTimeout(lpTimerRef.current);
           lpTimerRef.current = null;
         }
-        if (e.pointerType === 'touch') {
-          // Support clean double-tap word selection on mobile too
+        const isTouchLike = e.pointerType === 'touch' || e.pointerType === 'pen';
+        if (isTouchLike) {
+          // Support clean double-tap word selection on mobile/iPad too
           const now = Date.now();
           const prevTap = lastTouchTapRef.current;
           const moved = lpOriginRef.current
@@ -351,12 +355,15 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
               const nx = (e.clientX - r.left) / r.width;
               const ny = (e.clientY - r.top) / r.height;
               const hit = hitTestWord(wordIndexRef.current, nx, ny);
-              if (hit) emitWordSelection(hit, e.clientX, e.clientY);
+              if (hit) {
+                lastTouchSelectAtRef.current = Date.now();
+                emitWordSelection(hit, e.clientX, e.clientY);
+              }
             }
           } else if (moved < 10 && !touchSelectedRef.current) {
             lastTouchTapRef.current = { x: e.clientX, y: e.clientY, time: now };
           }
-          return; // Never read native iOS DOM selection on touch
+          return; // Never read native iOS DOM selection on touch/pen
         }
 
         setTimeout(() => {
@@ -405,7 +412,14 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         ref={textLayerRef}
         dir="ltr"
         className="ghafaseh-text-layer z-10"
-        onClick={() => onClearSelection()}
+        onClick={(e) => {
+          if (Date.now() - lastTouchSelectAtRef.current < 450) {
+            e.stopPropagation();
+            e.preventDefault();
+            return;
+          }
+          onClearSelection();
+        }}
       />
 
       {/* Layer 3: Warm Annotations & Ruby Glosses (outside invert filter!) */}
